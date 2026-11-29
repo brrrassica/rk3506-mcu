@@ -84,6 +84,21 @@ uart config via raw pokes at 0x100.., spi transfers) with no firmware
 swapping.  The single-image shmem_ping/uart_echo/spi_xfer builds
 remain as isolated reference implementations / debug aids.
 
+### GPIO doorbell (m0rt)
+
+m0rt can pulse a GPIO when a service completes (pong or SPI transfer),
+giving Linux a genuine wake-up interrupt without a mailbox driver:
+configure via window offsets 0x200.. (`DBL1` commit magic, physical
+gpio bank base, pin, active level; ring_count at 0x210).  Notes:
+
+* The GPIO bank must be clocked: add `PCLK_GPIOx` (+ `DBCLK_GPIOx`) for
+  the chosen bank to the mcu@fff84000 clocks list in the OpenWrt dtsi.
+* The pin must NOT be claimed by Linux (no gpio-hog, no other DT
+  consumer) — the M0 programs the bank's SWPORT DR/DDR directly
+  (legacy rockchip offsets 0x000/0x004; verify against the TRM).
+* Linux watches the edge with the standard gpio stack, e.g.
+  `gpiomon <gpiochip> <pin>` or a gpio interrupt consumer in DT.
+
 Smoke test on the target:
 ```
 insmod rk3506_rproc.ko         # loads /lib/firmware/rk3506-m0.elf

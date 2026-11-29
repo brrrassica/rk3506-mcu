@@ -96,6 +96,13 @@ struct shmem {
 	volatile uint8_t  _pad4[0x180 - 0x170];
 	volatile uint8_t  spi_tx[XFER_MAX];	/* OFF_SPI_TX */
 	volatile uint8_t  spi_rx[XFER_MAX];	/* OFF_SPI_RX */
+	/* doorbell block */
+	volatile uint8_t  _pad5[0x200 - 0x200];	/* rx ends exactly at 0x200 */
+	volatile uint32_t db_magic;		/* OFF_DB_MAGIC */
+	volatile uint32_t db_gpio_base;		/* OFF_DB_GPIO_BASE */
+	volatile uint32_t db_pin;		/* OFF_DB_PIN */
+	volatile uint32_t db_active_high;	/* OFF_DB_ACTIVE_HIGH */
+	volatile uint32_t db_ring_count;	/* OFF_DB_RING_COUNT */
 };
 
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
@@ -132,6 +139,11 @@ _Static_assert(offsetof(struct shmem, spi_rmio_miso) == OFF_SPI_RMIO_MISO, "layo
 _Static_assert(offsetof(struct shmem, spi_rmio_csn) == OFF_SPI_RMIO_CSN, "layout");
 _Static_assert(offsetof(struct shmem, spi_tx) == OFF_SPI_TX, "layout");
 _Static_assert(offsetof(struct shmem, spi_rx) == OFF_SPI_RX, "layout");
+_Static_assert(offsetof(struct shmem, db_magic) == OFF_DB_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, db_gpio_base) == OFF_DB_GPIO_BASE, "layout");
+_Static_assert(offsetof(struct shmem, db_pin) == OFF_DB_PIN, "layout");
+_Static_assert(offsetof(struct shmem, db_active_high) == OFF_DB_ACTIVE_HIGH, "layout");
+_Static_assert(offsetof(struct shmem, db_ring_count) == OFF_DB_RING_COUNT, "layout");
 
 extern uint32_t __bss_start__;
 extern uint32_t __bss_end__;
@@ -140,6 +152,8 @@ extern uint32_t _estack;
 void Reset_Handler(void);
 void SysTick_Handler(void);
 int main(void);
+static void db_config(void);
+static void db_pulse(void);
 
 volatile uint32_t g_ticks;
 
@@ -275,7 +289,53 @@ static void spi_service(void)
 		last_magic = SHMEM.spi_magic;
 		SHMEM.spi_status = spi_xfer();
 		SHMEM.spi_xfer_count++;
+		db_pulse();	/* wake Linux: transfer done */
 	}
+}
+
+/* ---- GPIO doorbell ---- */
+
+static void db_config(void)
+{
+	static uint32_t last_magic;
+
+	if (SHMEM.db_magic == last_magic || SHMEM.db_magic != DB_MAGIC)
+		return;
+	last_magic = SHMEM.db_magic;
+	SHMEM.db_ring_count = 0;
+	if (SHMEM.db_gpio_base == 0u)
+		return;
+	/* set direction to output, park at idle level */
+	{
+		volatile uint32_t *dr  = (volatile uint32_t *)(SHMEM.db_gpio_base + GPIO_SWPORT_DR);
+		volatile uint32_t *ddr = (volatile uint32_t *)(SHMEM.db_gpio_base + GPIO_SWPORT_DDR);
+		uint32_t bit = 1u << (SHMEM.db_pin & 31u);
+
+		*ddr |= bit;
+		if (SHMEM.db_active_high)
+			*dr &= ~bit;
+		else
+			*dr |= bit;
+	}
+}
+
+static void db_pulse(void)
+{
+	if (SHMEM.db_magic != DB_MAGIC || SHMEM.db_gpio_base == 0u)
+		return;
+	{
+		volatile uint32_t *dr = (volatile uint32_t *)(SHMEM.db_gpio_base + GPIO_SWPORT_DR);
+		uint32_t bit = 1u << (SHMEM.db_pin & 31u);
+
+		if (SHMEM.db_active_high) {
+			*dr |= bit;	/* rising edge = ring */
+			*dr &= ~bit;	/* back to idle low */
+		} else {
+			*dr &= ~bit;	/* falling edge = ring */
+			*dr |= bit;
+		}
+	}
+	SHMEM.db_ring_count++;
 }
 
 /* ---- main ---- */
@@ -309,9 +369,11 @@ int main(void)
 			for (i = 0; i < PAYLOAD_LEN; i++)
 				SHMEM.echo[i] = SHMEM.req[i];
 			SHMEM.pong_count++;
+			db_pulse();
 		}
 
 		uart_service();
 		spi_service();
+		db_config();
 	}
 }

@@ -58,4 +58,18 @@
 #define SPI_MAGIC		0x53505831u	/* "SPX1" */
 #define XFER_MAX		64u
 
+/* gpio doorbell config block (m0rt): the M0 pulses a GPIO on service
+ * completions; Linux consumes it as a normal gpio interrupt edge
+ * (libgpiod / standard drivers), no mailbox driver required. */
+#define OFF_DB_MAGIC		0x200
+#define OFF_DB_GPIO_BASE	0x204		/* physical gpio bank base */
+#define OFF_DB_PIN		0x208
+#define OFF_DB_ACTIVE_HIGH	0x20C		/* idle level = !active */
+#define OFF_DB_RING_COUNT	0x210
+#define DB_MAGIC		0x44424C31u	/* "DBL1" */
+/* legacy rockchip gpio-bank register offsets (0x200-sized banks);
+ * verify against TRM if a ring never shows up on the scope */
+#define GPIO_SWPORT_DR		0x000u
+#define GPIO_SWPORT_DDR		0x004u
+
 #endif /* SHMEM_LAYOUT_H */
