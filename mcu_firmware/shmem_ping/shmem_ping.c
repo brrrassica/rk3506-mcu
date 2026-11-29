@@ -83,8 +83,8 @@ const void *vector_table[] = {
 	(void *)Reset_Handler,	/* reset */
 	0,			/* NMI */
 	0,			/* HardFault */
-	0, 0, 0, 0,		/* reserved */
-	0, 0, 0, 0, 0, 0,	/* SVCall..IRQ0 area unused, we poll */
+	0, 0, 0, 0,		/* reserved (4..7) */
+	0, 0, 0, 0, 0, 0, 0,	/* SVCall..PendSV (8..14), we poll */
 	(void *)SysTick_Handler, /* exception 15: SysTick */
 };
 

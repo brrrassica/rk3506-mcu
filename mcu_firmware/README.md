@@ -73,7 +73,7 @@ of shmem_ping the same way (copy spi_xfer.elf to rk3506-m0.elf).
 a single cooperative main loop runs the ping/pong protocol, the
 SysTick uptime, the UART4 echo and the SPI1 master simultaneously
 (all window regions are disjoint; every offset is _Static_assert-
-checked against shmem_layout.h).  fw_version 5.  Install once:
+checked against shmem_layout.h).  fw_version 6.  Install once:
 
 ```
 make -C mcu_firmware/m0rt
@@ -87,13 +87,16 @@ via `m0shmem-ctl mbox <block-base>` / `mboxtx <cmd> <data>`) with no
 firmware swapping.  The single-image shmem_ping/uart_echo/spi_xfer
 builds remain as isolated reference implementations / debug aids.
 
-### Mailbox RX/TX (m0rt, fw_version 5)
+### Mailbox RX/TX (m0rt, fw_version 6)
 
-m0rt services real mailbox messages in both directions.  RX: the A7
-side (rk3506-mbox driver, mailbox1@ff291000) writes `data<<32|cmd` to
-the block's A2B_CMD/DAT pair, which sets RX_DONE (status bit1) in
-that half.  m0rt polls the half (STATUS 0x04 / CMD 0x08 / DAT 0x0C —
-no NVIC wiring needed), acks by writing RX_DONE back, publishes the
+m0rt services real mailbox messages in both directions.  RX is
+interrupt-driven: the A7 side (rk3506-mbox driver, mailbox1@ff291000)
+writes `data<<32|cmd` to the block's A2B_CMD/DAT pair, which sets
+RX_DONE (status bit1) in that half and raises the combined mailbox
+interrupt into the M0's NVIC — IRQ 22, "MAILBOX_8MUX1" per the RK3506
+TRM V1.2 Part1 M0 NVIC table (handlers at vector index 16 + 22 = 38;
+the poll path remains as a fallback doing the same work).  The handler
+acks by writing RX_DONE back, publishes the
 message to the window (rx_cmd 0x21C, rx_data 0x220, rx_count 0x224)
 and pulses the doorbell so Linux knows a message landed.  TX: the A7
 fills tx_cmd (0x228) / tx_data (0x22C) and bumps tx_seq (0x230); the

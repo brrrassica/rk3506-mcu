@@ -52,7 +52,7 @@
 #define RMIO_SPI1_CSN0	75u
 #define RMIO_SPI1_CSN1	76u
 
-#define FW_VERSION	5u
+#define FW_VERSION	6u
 
 /* SysTick: 2^24 core clocks per wrap */
 #define SYST_CSR	(*(volatile uint32_t *)0xE000E010u)
@@ -171,9 +171,11 @@ extern uint32_t _estack;
 
 void Reset_Handler(void);
 void SysTick_Handler(void);
+void Mailbox0_Handler(void);
 int main(void);
 static void db_config(void);
 static void db_pulse(void);
+static void mbox_rx_process(void);
 static void mbox_service(void);
 
 volatile uint32_t g_ticks;
@@ -182,8 +184,12 @@ __attribute__((section(".isr_vector"), used))
 const void *vector_table[] = {
 	(void *)&_estack,
 	(void *)Reset_Handler,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,	/* exceptions 2..14 */
 	(void *)SysTick_Handler,	/* exception 15: SysTick */
+	/* external IRQs start here; MBOX_M0_IRQ = 22 (MAILBOX_8MUX1) */
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,	/* 16..27 */
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,		/* 28..37 */
+	(void *)Mailbox0_Handler,		/* 16 + 22 = 38 */
 };
 
 void SysTick_Handler(void)
@@ -369,17 +375,53 @@ static void db_pulse(void)
 }
 
 /* ---- mailbox RX/TX ----
- * RX: the A7 side (rk3506-mbox driver / m0mbox client) writes
- * data<<32|cmd to the block's A2B_CMD/DAT pair, which sets RX_DONE in
- * that half's STATUS.  The M0 polls the half (STATUS 0x04 / CMD 0x08 /
- * DAT 0x0C — no NVIC wiring needed), acks by writing RX_DONE back,
+ * RX: interrupt-driven.  The A7 side (rk3506-mbox driver / m0mbox
+ * client) writes data<<32|cmd to the block's A2B_CMD/DAT pair, which
+ * sets RX_DONE in that half's STATUS and raises the combined
+ * mailbox IRQ into the M0's NVIC (IRQ 22, MAILBOX_8MUX1 per the TRM
+ * M0 NVIC table).  Mailbox0_Handler acks (writes RX_DONE back),
  * publishes the message to the window and pulses the doorbell so
- * Linux knows a message landed.
+ * Linux knows a message landed; the poll fallback below does the
+ * same work if the IRQ is not wired.
  *
  * TX: the A7 bumps tx_seq (after filling tx_cmd/tx_data); the M0
  * mirrors the A7 send protocol into the B2A half — write CMD (0x18),
  * then DAT (0x1C) last to trigger — but only when the previous send
  * has been acked (RX_DONE in B2A_STATUS cleared by the A7's IRQ). */
+
+/* RX body, shared by the poll path and the NVIC handler: if a message
+ * is pending in the A7->M0 half, ack it and publish to the window. */
+static void mbox_rx_process(void)
+{
+	volatile uint32_t *rx_status = (volatile uint32_t *)
+		(SHMEM.mbox_base + MBOX_RX_STATUS);
+
+	if (!(*rx_status & MBOX_ST_RX_DONE))
+		return;
+	{
+		uint32_t cmd = *(volatile uint32_t *)
+			(SHMEM.mbox_base + MBOX_RX_CMD);
+		uint32_t data = *(volatile uint32_t *)
+			(SHMEM.mbox_base + MBOX_RX_DAT);
+
+		/* ack first so the A7 may reuse the block, then
+		 * publish + doorbell */
+		*rx_status = MBOX_ST_RX_DONE;
+		SHMEM.mbox_rx_cmd = cmd;
+		SHMEM.mbox_rx_data = data;
+		SHMEM.mbox_rx_count++;
+		db_pulse();
+	}
+}
+
+/* NVIC handler for IRQ 22 (MAILBOX_8MUX1): same work as the poll
+ * fallback below.  The poll path stays enabled — cheap and harmless
+ * when the IRQ already handled it. */
+void Mailbox0_Handler(void)
+{
+	if (SHMEM.mbox_magic == MBOX_MAGIC && SHMEM.mbox_base != 0u)
+		mbox_rx_process();
+}
 
 static void mbox_service(void)
 {
@@ -395,15 +437,14 @@ static void mbox_service(void)
 	if (SHMEM.mbox_base == 0u)
 		return;
 
+	/* interrupt-driven RX: enable the combined mailbox IRQ; the
+	 * handler processes messages as they arrive */
+	NVIC_ISER0 = 1u << MBOX_M0_IRQ;
+
 	for (;;) {
-		volatile uint32_t *rx_status = (volatile uint32_t *)
-			(SHMEM.mbox_base + MBOX_RX_STATUS);
 		volatile uint32_t *tx_status = (volatile uint32_t *)
 			(SHMEM.mbox_base + MBOX_TX_STATUS);
 
-		/* TX first: clear the window's own path before RX so a
-		 * message handed over while we were serving RX isn't
-		 * stalled an extra loop */
 		if (SHMEM.mbox_tx_seq != last_tx_seq) {
 			uint32_t cmd = SHMEM.mbox_tx_cmd;
 			uint32_t data = SHMEM.mbox_tx_data;
@@ -421,22 +462,10 @@ static void mbox_service(void)
 			 * should re-bump tx_seq to retry */
 		}
 
-		if (!(*rx_status & MBOX_ST_RX_DONE))
+		if (SHMEM.mbox_magic != MBOX_MAGIC)
 			return;
-		{
-			uint32_t cmd = *(volatile uint32_t *)
-				(SHMEM.mbox_base + MBOX_RX_CMD);
-			uint32_t data = *(volatile uint32_t *)
-				(SHMEM.mbox_base + MBOX_RX_DAT);
-
-			/* ack first so the A7 may reuse the block, then
-			 * publish + doorbell */
-			*rx_status = MBOX_ST_RX_DONE;
-			SHMEM.mbox_rx_cmd = cmd;
-			SHMEM.mbox_rx_data = data;
-			SHMEM.mbox_rx_count++;
-			db_pulse();
-		}
+		mbox_rx_process();
+		return;
 	}
 }
 

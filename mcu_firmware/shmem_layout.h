@@ -96,4 +96,9 @@
 #define MBOX_ST_TX_DONE	(1u << 0)
 #define MBOX_ST_RX_DONE	(1u << 1)
 
+/* M0 NVIC: combined mailbox interrupt (TRM V1.2 Part1, M0 NVIC table:
+ * "MAILBOX_8MUX1 22 High level") */
+#define MBOX_M0_IRQ		22u
+#define NVIC_ISER0		(*(volatile uint32_t *)0xE000E100u)
+
 #endif /* SHMEM_LAYOUT_H */
