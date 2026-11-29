@@ -52,7 +52,7 @@
 #define RMIO_SPI1_CSN0	75u
 #define RMIO_SPI1_CSN1	76u
 
-#define FW_VERSION	3u
+#define FW_VERSION	4u
 
 /* SysTick: 2^24 core clocks per wrap */
 #define SYST_CSR	(*(volatile uint32_t *)0xE000E010u)
@@ -103,6 +103,13 @@ struct shmem {
 	volatile uint32_t db_pin;		/* OFF_DB_PIN */
 	volatile uint32_t db_active_high;	/* OFF_DB_ACTIVE_HIGH */
 	volatile uint32_t db_ring_count;	/* OFF_DB_RING_COUNT */
+
+	/* mailbox RX block */
+	volatile uint32_t mbox_magic;		/* OFF_MBOX_MAGIC */
+	volatile uint32_t mbox_base;		/* OFF_MBOX_BASE */
+	volatile uint32_t mbox_rx_cmd;		/* OFF_MBOX_RX_CMD */
+	volatile uint32_t mbox_rx_data;		/* OFF_MBOX_RX_DATA */
+	volatile uint32_t mbox_rx_count;	/* OFF_MBOX_RX_COUNT */
 };
 
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
@@ -144,6 +151,11 @@ _Static_assert(offsetof(struct shmem, db_gpio_base) == OFF_DB_GPIO_BASE, "layout
 _Static_assert(offsetof(struct shmem, db_pin) == OFF_DB_PIN, "layout");
 _Static_assert(offsetof(struct shmem, db_active_high) == OFF_DB_ACTIVE_HIGH, "layout");
 _Static_assert(offsetof(struct shmem, db_ring_count) == OFF_DB_RING_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, mbox_magic) == OFF_MBOX_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, mbox_base) == OFF_MBOX_BASE, "layout");
+_Static_assert(offsetof(struct shmem, mbox_rx_cmd) == OFF_MBOX_RX_CMD, "layout");
+_Static_assert(offsetof(struct shmem, mbox_rx_data) == OFF_MBOX_RX_DATA, "layout");
+_Static_assert(offsetof(struct shmem, mbox_rx_count) == OFF_MBOX_RX_COUNT, "layout");
 
 extern uint32_t __bss_start__;
 extern uint32_t __bss_end__;
@@ -154,6 +166,7 @@ void SysTick_Handler(void);
 int main(void);
 static void db_config(void);
 static void db_pulse(void);
+static void mbox_service(void);
 
 volatile uint32_t g_ticks;
 
@@ -347,6 +360,49 @@ static void db_pulse(void)
 	SHMEM.db_ring_count++;
 }
 
+/* ---- mailbox RX ----
+ * The A7 side (rk3506-mbox driver) writes data<<32|cmd to the block's
+ * A2B_CMD/DAT pair, which sets RX_DONE in the A2B half's STATUS.  The
+ * M0 polls that status (no NVIC wiring needed), reads CMD/DAT as two
+ * 32-bit loads, publishes them to the window and pulses the doorbell
+ * so Linux knows a message landed.  A7<->M0 TX_DONE acking of M0
+ * sends is not serviced here (the M0 does not send mailbox messages
+ * yet). */
+
+static void mbox_service(void)
+{
+	static uint32_t last_magic;
+
+	if (SHMEM.mbox_magic == last_magic || SHMEM.mbox_magic != MBOX_MAGIC)
+		return;
+	last_magic = SHMEM.mbox_magic;
+	SHMEM.mbox_rx_count = 0;
+	if (SHMEM.mbox_base == 0u)
+		return;
+
+	for (;;) {
+		volatile uint32_t *status = (volatile uint32_t *)
+			(SHMEM.mbox_base + MBOX_RX_STATUS);
+
+		if (!(*status & MBOX_ST_RX_DONE))
+			return;
+		{
+			uint32_t cmd = *(volatile uint32_t *)
+				(SHMEM.mbox_base + MBOX_RX_CMD);
+			uint32_t data = *(volatile uint32_t *)
+				(SHMEM.mbox_base + MBOX_RX_DAT);
+
+			/* ack first so the A7 may reuse the block, then
+			 * publish + doorbell */
+			*status = MBOX_ST_RX_DONE;
+			SHMEM.mbox_rx_cmd = cmd;
+			SHMEM.mbox_rx_data = data;
+			SHMEM.mbox_rx_count++;
+			db_pulse();
+		}
+	}
+}
+
 /* ---- main ---- */
 
 int main(void)
@@ -384,5 +440,6 @@ int main(void)
 		uart_service();
 		spi_service();
 		db_config();
+		mbox_service();
 	}
 }

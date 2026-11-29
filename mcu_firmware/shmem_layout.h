@@ -72,4 +72,21 @@
 #define GPIO_SWPORT_DR		0x000u
 #define GPIO_SWPORT_DDR		0x004u
 
+/* mailbox RX block (m0rt): the M0 polls the mailbox block's half-0
+ * status (the A7->M0 direction: STATUS 0x04 bit1 = RX_DONE, msg at
+ * CMD 0x08 / DAT 0x0C) and publishes each message to the window.
+ * Linux side talks real mailbox via the rk3506-mbox driver. */
+#define OFF_MBOX_MAGIC		0x214
+#define OFF_MBOX_BASE		0x218		/* physical block base, 0 = off */
+#define OFF_MBOX_RX_CMD		0x21C
+#define OFF_MBOX_RX_DATA	0x220
+#define OFF_MBOX_RX_COUNT	0x224
+#define MBOX_MAGIC		0x4D425831u	/* "MBX1" */
+/* block register offsets (A7->M0 half as seen by the M0) */
+#define MBOX_RX_STATUS		0x04u
+#define MBOX_RX_CMD		0x08u
+#define MBOX_RX_DAT		0x0Cu
+#define MBOX_ST_TX_DONE	(1u << 0)
+#define MBOX_ST_RX_DONE	(1u << 1)
+
 #endif /* SHMEM_LAYOUT_H */

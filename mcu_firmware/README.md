@@ -73,7 +73,7 @@ of shmem_ping the same way (copy spi_xfer.elf to rk3506-m0.elf).
 a single cooperative main loop runs the ping/pong protocol, the
 SysTick uptime, the UART4 echo and the SPI1 master simultaneously
 (all window regions are disjoint; every offset is _Static_assert-
-checked against shmem_layout.h).  fw_version 3.  Install once:
+checked against shmem_layout.h).  fw_version 4.  Install once:
 
 ```
 make -C mcu_firmware/m0rt
@@ -82,9 +82,22 @@ echo start > /sys/class/remoteproc/remoteproc0/state
 ```
 
 Then all m0shmem-ctl commands work against it (ping, tickrate,
-uart config via raw pokes at 0x100.., spi transfers) with no firmware
+uart config via raw pokes at 0x100.., spi transfers, mailbox RX via
+`m0shmem-ctl mbox <block-base>`) with no firmware
 swapping.  The single-image shmem_ping/uart_echo/spi_xfer builds
 remain as isolated reference implementations / debug aids.
+
+### Mailbox RX (m0rt, fw_version 4)
+
+m0rt can service real mailbox messages: the A7 side (rk3506-mbox
+driver, mailbox1@ff291000) writes `data<<32|cmd` to the block's
+A2B_CMD/DAT pair, which sets RX_DONE (status bit1) in that half.
+m0rt polls the half (STATUS 0x04 / CMD 0x08 / DAT 0x0C — no NVIC
+wiring needed), acks by writing RX_DONE back, publishes the message
+to the window (rx_cmd 0x21C, rx_data 0x220, rx_count 0x224) and
+pulses the doorbell so Linux knows a message landed.  Enable with
+the `MBX1` commit magic at 0x214 and the physical block base at
+0x218 (0 = off); on the target: `m0shmem-ctl mbox 0xff291000 [secs]`.
 
 ### GPIO doorbell (m0rt)
 
