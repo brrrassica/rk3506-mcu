@@ -81,11 +81,18 @@
 #define OFF_MBOX_RX_CMD		0x21C
 #define OFF_MBOX_RX_DATA	0x220
 #define OFF_MBOX_RX_COUNT	0x224
+#define OFF_MBOX_TX_CMD		0x228		/* M0->A7 send request */
+#define OFF_MBOX_TX_DATA	0x22C
+#define OFF_MBOX_TX_SEQ		0x230		/* A7 bumps to request a send */
+#define OFF_MBOX_TX_COUNT	0x234		/* M0: sends actually written */
 #define MBOX_MAGIC		0x4D425831u	/* "MBX1" */
-/* block register offsets (A7->M0 half as seen by the M0) */
-#define MBOX_RX_STATUS		0x04u
+/* block register offsets (as seen by the M0) */
+#define MBOX_RX_STATUS		0x04u		/* A7->M0 half */
 #define MBOX_RX_CMD		0x08u
 #define MBOX_RX_DAT		0x0Cu
+#define MBOX_TX_STATUS		0x14u		/* B2A half */
+#define MBOX_TX_CMD		0x18u
+#define MBOX_TX_DAT		0x1Cu
 #define MBOX_ST_TX_DONE	(1u << 0)
 #define MBOX_ST_RX_DONE	(1u << 1)
 

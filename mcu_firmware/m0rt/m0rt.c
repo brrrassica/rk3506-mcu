@@ -52,7 +52,7 @@
 #define RMIO_SPI1_CSN0	75u
 #define RMIO_SPI1_CSN1	76u
 
-#define FW_VERSION	4u
+#define FW_VERSION	5u
 
 /* SysTick: 2^24 core clocks per wrap */
 #define SYST_CSR	(*(volatile uint32_t *)0xE000E010u)
@@ -110,6 +110,10 @@ struct shmem {
 	volatile uint32_t mbox_rx_cmd;		/* OFF_MBOX_RX_CMD */
 	volatile uint32_t mbox_rx_data;		/* OFF_MBOX_RX_DATA */
 	volatile uint32_t mbox_rx_count;	/* OFF_MBOX_RX_COUNT */
+	volatile uint32_t mbox_tx_cmd;		/* OFF_MBOX_TX_CMD */
+	volatile uint32_t mbox_tx_data;		/* OFF_MBOX_TX_DATA */
+	volatile uint32_t mbox_tx_seq;		/* OFF_MBOX_TX_SEQ */
+	volatile uint32_t mbox_tx_count;	/* OFF_MBOX_TX_COUNT */
 };
 
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
@@ -156,6 +160,10 @@ _Static_assert(offsetof(struct shmem, mbox_base) == OFF_MBOX_BASE, "layout");
 _Static_assert(offsetof(struct shmem, mbox_rx_cmd) == OFF_MBOX_RX_CMD, "layout");
 _Static_assert(offsetof(struct shmem, mbox_rx_data) == OFF_MBOX_RX_DATA, "layout");
 _Static_assert(offsetof(struct shmem, mbox_rx_count) == OFF_MBOX_RX_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, mbox_tx_cmd) == OFF_MBOX_TX_CMD, "layout");
+_Static_assert(offsetof(struct shmem, mbox_tx_data) == OFF_MBOX_TX_DATA, "layout");
+_Static_assert(offsetof(struct shmem, mbox_tx_seq) == OFF_MBOX_TX_SEQ, "layout");
+_Static_assert(offsetof(struct shmem, mbox_tx_count) == OFF_MBOX_TX_COUNT, "layout");
 
 extern uint32_t __bss_start__;
 extern uint32_t __bss_end__;
@@ -360,31 +368,60 @@ static void db_pulse(void)
 	SHMEM.db_ring_count++;
 }
 
-/* ---- mailbox RX ----
- * The A7 side (rk3506-mbox driver) writes data<<32|cmd to the block's
- * A2B_CMD/DAT pair, which sets RX_DONE in the A2B half's STATUS.  The
- * M0 polls that status (no NVIC wiring needed), reads CMD/DAT as two
- * 32-bit loads, publishes them to the window and pulses the doorbell
- * so Linux knows a message landed.  A7<->M0 TX_DONE acking of M0
- * sends is not serviced here (the M0 does not send mailbox messages
- * yet). */
+/* ---- mailbox RX/TX ----
+ * RX: the A7 side (rk3506-mbox driver / m0mbox client) writes
+ * data<<32|cmd to the block's A2B_CMD/DAT pair, which sets RX_DONE in
+ * that half's STATUS.  The M0 polls the half (STATUS 0x04 / CMD 0x08 /
+ * DAT 0x0C — no NVIC wiring needed), acks by writing RX_DONE back,
+ * publishes the message to the window and pulses the doorbell so
+ * Linux knows a message landed.
+ *
+ * TX: the A7 bumps tx_seq (after filling tx_cmd/tx_data); the M0
+ * mirrors the A7 send protocol into the B2A half — write CMD (0x18),
+ * then DAT (0x1C) last to trigger — but only when the previous send
+ * has been acked (RX_DONE in B2A_STATUS cleared by the A7's IRQ). */
 
 static void mbox_service(void)
 {
 	static uint32_t last_magic;
+	static uint32_t last_tx_seq;
 
 	if (SHMEM.mbox_magic == last_magic || SHMEM.mbox_magic != MBOX_MAGIC)
 		return;
 	last_magic = SHMEM.mbox_magic;
 	SHMEM.mbox_rx_count = 0;
+	SHMEM.mbox_tx_count = 0;
+	last_tx_seq = SHMEM.mbox_tx_seq;
 	if (SHMEM.mbox_base == 0u)
 		return;
 
 	for (;;) {
-		volatile uint32_t *status = (volatile uint32_t *)
+		volatile uint32_t *rx_status = (volatile uint32_t *)
 			(SHMEM.mbox_base + MBOX_RX_STATUS);
+		volatile uint32_t *tx_status = (volatile uint32_t *)
+			(SHMEM.mbox_base + MBOX_TX_STATUS);
 
-		if (!(*status & MBOX_ST_RX_DONE))
+		/* TX first: clear the window's own path before RX so a
+		 * message handed over while we were serving RX isn't
+		 * stalled an extra loop */
+		if (SHMEM.mbox_tx_seq != last_tx_seq) {
+			uint32_t cmd = SHMEM.mbox_tx_cmd;
+			uint32_t data = SHMEM.mbox_tx_data;
+
+			last_tx_seq = SHMEM.mbox_tx_seq;
+			if (!(*tx_status & MBOX_ST_RX_DONE)) {
+				/* CMD then DAT: the DAT write triggers */
+				*(volatile uint32_t *)
+					(SHMEM.mbox_base + MBOX_TX_CMD) = cmd;
+				*(volatile uint32_t *)
+					(SHMEM.mbox_base + MBOX_TX_DAT) = data;
+				SHMEM.mbox_tx_count++;
+			}
+			/* busy: A7 hasn't acked the previous send; it
+			 * should re-bump tx_seq to retry */
+		}
+
+		if (!(*rx_status & MBOX_ST_RX_DONE))
 			return;
 		{
 			uint32_t cmd = *(volatile uint32_t *)
@@ -394,7 +431,7 @@ static void mbox_service(void)
 
 			/* ack first so the A7 may reuse the block, then
 			 * publish + doorbell */
-			*status = MBOX_ST_RX_DONE;
+			*rx_status = MBOX_ST_RX_DONE;
 			SHMEM.mbox_rx_cmd = cmd;
 			SHMEM.mbox_rx_data = data;
 			SHMEM.mbox_rx_count++;
