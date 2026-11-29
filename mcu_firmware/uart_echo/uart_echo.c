@@ -57,7 +57,7 @@
 struct shmem {
 	volatile uint32_t magic;	/* 0x00: "HSM0" */
 	volatile uint32_t fw_version;	/* 0x04 */
-	volatile uint32_t _pad0[10];	/* 0x08..0x2C: shmem_ping area, unused */
+	volatile uint32_t _pad0[62];	/* 0x08..0xFC: shmem_ping area, unused */
 	/* uart config block */
 	volatile uint32_t uart_magic;	/* 0x100 */
 	volatile uint32_t sclk_hz;	/* 0x104 */

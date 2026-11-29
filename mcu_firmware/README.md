@@ -54,6 +54,17 @@ and the RMIO crossbar pads for TX/RX (0xFF = leave pads untouched).
 Run it instead of shmem_ping by copying uart_echo.elf to
 `/lib/firmware/rk3506-m0.elf` and restarting remoteproc0.
 
+## spi_xfer (source-built, no VIHAL)
+
+`spi_xfer/` drives **SPI1** (`0xFF130000`, DW SSI "rk3066-spi", 2 CS)
+as an M0-owned master.  Linux stages a full-duplex transfer through the
+shared window (offset 0x140..: commit magic "SPX1", cs, baud divider
+of CLK_SPI1, CPHA/CPOL mode, len 1..64, TX at 0x180, RX at 0x1C0,
+optional RMIO pads for CLK/MOSI/MISO/CSN at 0x160..), the M0 runs the
+transfer and publishes status + xfer_count.  SPI1 clocks were added to
+the mcu@fff84000 clocks list so Linux keeps them ungated.  Run instead
+of shmem_ping the same way (copy spi_xfer.elf to rk3506-m0.elf).
+
 Smoke test on the target:
 ```
 insmod rk3506_rproc.ko         # loads /lib/firmware/rk3506-m0.elf
