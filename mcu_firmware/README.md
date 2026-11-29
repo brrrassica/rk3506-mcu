@@ -43,6 +43,17 @@ The core clock is not assumed: `m0shmem-ctl tickrate [secs]` measures
 `uptime_ticks` over a known interval and reports the M0 frequency
 (~11.92 wraps/s at 200 MHz).
 
+## uart_echo (source-built, no VIHAL)
+
+`uart_echo/` is a register-level DW APB UART firmware for **UART4**
+(`0xFF0E0000`, reg-shift 2; `SCLK_UART4`/`PCLK_UART4` are already kept
+on by the mcu@fff84000 clocks list).  It echoes every received byte,
+counts echoes in the shared window, and re-inits the UART whenever
+Linux commits a new config block (offset 0x100..): sclk_hz, baud,
+and the RMIO crossbar pads for TX/RX (0xFF = leave pads untouched).
+Run it instead of shmem_ping by copying uart_echo.elf to
+`/lib/firmware/rk3506-m0.elf` and restarting remoteproc0.
+
 Smoke test on the target:
 ```
 insmod rk3506_rproc.ko         # loads /lib/firmware/rk3506-m0.elf
