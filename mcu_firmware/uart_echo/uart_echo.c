@@ -31,8 +31,9 @@
  */
 
 #include <stdint.h>
+#include <stddef.h>
+#include "../shmem_layout.h"
 
-#define SHMEM_BASE	0x1FF00000u
 #define UART4_BASE	0xFF0E0000u
 #define RMIO_GRF_PMU	0xFF910000u	/* crossbar regs: 0x80 + 4*pad (bank0) */
 #define RMIO_FUNC_UART4_TX 9		/* RMIO function index (TRM table 1-9) */
@@ -48,10 +49,7 @@
 #define LSR_DR		0x01
 #define LSR_THRE	0x20
 
-#define UART_MAGIC	0x55415231u
-#define SHMEM_MAGIC	0x484D3053u	/* also publish the shmem_ping header */
 #define FW_VERSION	1u
-
 #define REG(off)	(*(volatile uint32_t *)(UART4_BASE + ((off) << 2)))
 
 struct shmem {
@@ -69,6 +67,16 @@ struct shmem {
 
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
 #define RMIO(pad) (*(volatile uint32_t *)(RMIO_GRF_PMU + 0x80 + 4u * (pad)))
+
+/* layout contract enforcement */
+_Static_assert(offsetof(struct shmem, magic) == OFF_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, fw_version) == OFF_FW_VERSION, "layout");
+_Static_assert(offsetof(struct shmem, uart_magic) == OFF_UART_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, sclk_hz) == OFF_UART_SCLK_HZ, "layout");
+_Static_assert(offsetof(struct shmem, baud) == OFF_UART_BAUD, "layout");
+_Static_assert(offsetof(struct shmem, rmio_tx) == OFF_UART_RMIOTX, "layout");
+_Static_assert(offsetof(struct shmem, rmio_rx) == OFF_UART_RMIORX, "layout");
+_Static_assert(offsetof(struct shmem, echo_count) == OFF_UART_ECHO_COUNT, "layout");
 
 extern uint32_t __bss_start__;
 extern uint32_t __bss_end__;

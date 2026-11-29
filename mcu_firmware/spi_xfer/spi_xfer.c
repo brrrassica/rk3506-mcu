@@ -35,11 +35,11 @@
  */
 
 #include <stdint.h>
+#include <stddef.h>
+#include "../shmem_layout.h"
 
-#define SHMEM_BASE	0x1FF00000u
 #define SPI1_BASE	0xFF130000u
 #define FIFO_DEPTH	32u		/* DW SSI tx/rx FIFO; safe minimum */
-#define XFER_MAX	64u
 #define TIMEOUT		1000000u	/* busy loops per wait stage */
 
 #define SPI_CTRLR0	0x00
@@ -61,7 +61,7 @@
 struct shmem {
 	volatile uint32_t magic;		/* 0x00 "HSM0" */
 	volatile uint32_t fw_version;		/* 0x04 */
-	volatile uint32_t _pad0[10];		/* 0x08..0x2C */
+	volatile uint32_t _pad0[62];		/* 0x08..0xFC: config blocks, unused */
 	volatile uint32_t uart_magic;		/* 0x100 (unused here) */
 	volatile uint32_t _pad1[0x3C / 4];	/* 0x104..0x13C */
 	volatile uint32_t spi_magic;		/* 0x140 */
@@ -85,14 +85,29 @@ struct shmem {
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
 #define RMIO(pad) (*(volatile uint32_t *)(0xFF910000u + 0x80u + 4u * (pad)))
 
+/* layout contract enforcement */
+_Static_assert(offsetof(struct shmem, magic) == OFF_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, fw_version) == OFF_FW_VERSION, "layout");
+_Static_assert(offsetof(struct shmem, spi_magic) == OFF_SPI_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, cs) == OFF_SPI_CS, "layout");
+_Static_assert(offsetof(struct shmem, bauddiv) == OFF_SPI_BAUDDIV, "layout");
+_Static_assert(offsetof(struct shmem, mode) == OFF_SPI_MODE, "layout");
+_Static_assert(offsetof(struct shmem, len) == OFF_SPI_LEN, "layout");
+_Static_assert(offsetof(struct shmem, status) == OFF_SPI_STATUS, "layout");
+_Static_assert(offsetof(struct shmem, xfer_count) == OFF_SPI_XFER_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, rmio_clk) == OFF_SPI_RMIO_CLK, "layout");
+_Static_assert(offsetof(struct shmem, rmio_mosi) == OFF_SPI_RMIO_MOSI, "layout");
+_Static_assert(offsetof(struct shmem, rmio_miso) == OFF_SPI_RMIO_MISO, "layout");
+_Static_assert(offsetof(struct shmem, rmio_csn) == OFF_SPI_RMIO_CSN, "layout");
+_Static_assert(offsetof(struct shmem, tx) == OFF_SPI_TX, "layout");
+_Static_assert(offsetof(struct shmem, rx) == OFF_SPI_RX, "layout");
+
 #define RMIO_SPI1_CLK	72u
 #define RMIO_SPI1_MOSI	73u
 #define RMIO_SPI1_MISO	74u
 #define RMIO_SPI1_CSN0	75u
 #define RMIO_SPI1_CSN1	76u
 
-#define SPI_MAGIC	0x53505831u
-#define SHMEM_MAGIC	0x484D3053u
 #define FW_VERSION	1u
 
 extern uint32_t __bss_start__;

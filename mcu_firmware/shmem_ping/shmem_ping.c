@@ -27,11 +27,8 @@
  */
 
 #include <stdint.h>
-
-#define SHMEM_BASE	0x1FF00000u
-#define MAGIC		0x484D3053u
-#define FW_VERSION	2u
-#define PAYLOAD_LEN	64u
+#include <stddef.h>
+#include "../shmem_layout.h"
 
 /* SysTick: counts down from 0x00FFFFFF at the core clock, interrupt on
  * each wrap -> uptime_ticks counts (core_clk / 2^24) seconds. */
@@ -40,6 +37,8 @@
 #define SYST_RVR	(*(volatile uint32_t *)(SYSTICK_BASE + 0x4))
 #define SYST_CVR	(*(volatile uint32_t *)(SYSTICK_BASE + 0x8))
 #define SYSTICK_MAX	0x00FFFFFFu
+
+#define FW_VERSION	2u
 
 struct shmem {
 	volatile uint32_t magic;
@@ -55,6 +54,17 @@ struct shmem {
 };
 
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
+
+/* layout contract enforcement */
+_Static_assert(offsetof(struct shmem, magic) == OFF_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, fw_version) == OFF_FW_VERSION, "layout");
+_Static_assert(offsetof(struct shmem, ping_seq) == OFF_PING_SEQ, "layout");
+_Static_assert(offsetof(struct shmem, pong_count) == OFF_PONG_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, alive) == OFF_ALIVE, "layout");
+_Static_assert(offsetof(struct shmem, last_seq) == OFF_LAST_SEQ, "layout");
+_Static_assert(offsetof(struct shmem, uptime_ticks) == OFF_UPTIME_TICKS, "layout");
+_Static_assert(offsetof(struct shmem, req) == OFF_REQ_PAYLOAD, "layout");
+_Static_assert(offsetof(struct shmem, echo) == OFF_ECHO_PAYLOAD, "layout");
 
 /* Provided by the linker script. */
 extern uint32_t __bss_start__;
@@ -103,7 +113,7 @@ int main(void)
 {
 	uint32_t seen_seq;
 
-	SHMEM.magic = MAGIC;
+	SHMEM.magic = SHMEM_MAGIC;
 	SHMEM.fw_version = FW_VERSION;
 	SHMEM.pong_count = 0;
 	SHMEM.alive = 0;
