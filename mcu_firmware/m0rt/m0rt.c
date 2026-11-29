@@ -191,7 +191,16 @@ static void uart_init(void)
 {
 	uint32_t sclk = SHMEM.uart_sclk ? SHMEM.uart_sclk : 24000000u;
 	uint32_t baud = SHMEM.uart_baud ? SHMEM.uart_baud : 115200u;
-	uint32_t div = (sclk + 8u * baud) / (16u * baud);
+
+	/* divisor = round(sclk / (16*baud)), no division (keeps the image
+	 * free of libgcc, which is built for ARMv7 and unsafe on the M0) */
+	uint32_t period = 16u * baud;
+	uint32_t rem = sclk + (period >> 1);
+	uint32_t div = 0;
+	while (rem >= period) {
+		rem -= period;
+		div++;
+	}
 
 	if (SHMEM.uart_rmio_tx != 0xFFu)
 		rmio_route(SHMEM.uart_rmio_tx & 0xFFFFu, RMIO_FUNC_UART4_TX);
