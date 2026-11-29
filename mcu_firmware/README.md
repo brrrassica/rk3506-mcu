@@ -43,8 +43,7 @@ Smoke test on the target:
 insmod rk3506_rproc.ko         # loads /lib/firmware/rk3506-m0.elf
 insmod rk3506_m0_shmem.ko
 m0shmem-ctl dump 6             # magic + fw_version + counters live
-m0shmem-ctl poke 0x08 1        # ping
-m0shmem-ctl dump 6             # pong_count increments
+m0shmem-ctl ping hello-world   # full round trip, verifies the echo
 ```
 
 
