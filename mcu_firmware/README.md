@@ -21,8 +21,10 @@ VIHAL pin initialization code for the UART:
 `arm-none-eabi-gcc`, see the Makefile) that exercises the A7<->M0
 shared-memory channel of the OpenWrt HZ-RK3506SP_MiniEVM setup:
 
-- Vector table at the TCM base `0xFFF84000` (the rk3506-rproc driver
-  starts the core there), stack at the top of the 32 KiB TCM.
+- Vector table first in the TCM image, linked at origin 0 (the M0 sees
+  its TCM mapped at address 0; the rk3506-rproc driver starts the core
+  at the TCM base and loads 0-relative ELF addresses), stack at the
+  top of the 32 KiB TCM.
 - Polls the DDR carve-out at `0x1FF00000` (1 MiB, `no-map`,
   `m0-shmem@1ff00000` in `HZ-RK3506SP_MiniEVM.dtsi`), which Linux
   reaches as `/dev/m0shmem` (kmod-rk3506-m0-shmem + m0shmem-ctl).
