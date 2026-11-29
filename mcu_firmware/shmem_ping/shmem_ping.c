@@ -3,7 +3,7 @@
  *
  * Boots from TCM at 0xFFF84000 (vector table must be first; the
  * rk3506-rproc driver starts the core at the TCM base).  Polls the DDR
- * shared window at 0x1FF00000 (OpenWrt HZ-RK3506SP_MiniEVM dtsi:
+ * shared window at 0x1FF00000 (OpenWrt LuckFox Core3506 dtsi (core3506.dtsi):
  * m0-shmem@1ff00000, 1 MiB, no-map) for ping requests from Linux
  * (/dev/m0shmem via kmod-rk3506-m0-shmem).
  *

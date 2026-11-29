@@ -2,7 +2,7 @@
  * shmem_layout.h - single source of truth for the A7<->M0 shared window
  *
  * The DDR carve-out is m0-shmem@1ff00000 (1 MiB, no-map) in the OpenWrt
- * HZ-RK3506SP_MiniEVM dtsi; Linux reaches it as /dev/m0shmem.
+ * LuckFox Core3506 dtsi (core3506.dtsi); Linux reaches it as /dev/m0shmem.
  *
  * This header is committed in both repos:
  *   - rk3506-mcu:      mcu_firmware/shmem_layout.h   (this file)
