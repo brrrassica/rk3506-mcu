@@ -14,8 +14,13 @@
  *   0x0C  u32  m0->linux pong count (M0 increments after each echo)
  *   0x10  u32  alive counter (incremented every main-loop iteration)
  *   0x14  u32  last ping seq seen (echoed back for comparison)
+ *   0x18  u32  uptime_ticks: SysTick wraps (each wrap = 2^24 core clocks)
  *   0x40  64B  request payload, copied verbatim to 0x80 on each ping
  *   0x80  64B  echo payload
+ *
+ * The core clock is not assumed: Linux measures uptime_ticks over a
+ * known interval (m0shmem-ctl tickrate) and derives the M0 frequency,
+ * so the "200 MHz" configuration is verified, not trusted.
  *
  * Memory barriers: the M0 has no D-cache, so plain stores reach DDR;
  * only compiler reordering matters, hence the volatile accesses.
@@ -25,8 +30,16 @@
 
 #define SHMEM_BASE	0x1FF00000u
 #define MAGIC		0x484D3053u
-#define FW_VERSION	1u
+#define FW_VERSION	2u
 #define PAYLOAD_LEN	64u
+
+/* SysTick: counts down from 0x00FFFFFF at the core clock, interrupt on
+ * each wrap -> uptime_ticks counts (core_clk / 2^24) seconds. */
+#define SYSTICK_BASE	0xE000E010u
+#define SYST_CSR	(*(volatile uint32_t *)(SYSTICK_BASE + 0x0))
+#define SYST_RVR	(*(volatile uint32_t *)(SYSTICK_BASE + 0x4))
+#define SYST_CVR	(*(volatile uint32_t *)(SYSTICK_BASE + 0x8))
+#define SYSTICK_MAX	0x00FFFFFFu
 
 struct shmem {
 	volatile uint32_t magic;
@@ -35,7 +48,8 @@ struct shmem {
 	volatile uint32_t pong_count;
 	volatile uint32_t alive;
 	volatile uint32_t last_seq;
-	uint8_t _pad[0x40 - 0x18];
+	volatile uint32_t uptime_ticks;
+	uint8_t _pad[0x40 - 0x1C];
 	volatile uint8_t req[PAYLOAD_LEN];
 	volatile uint8_t echo[PAYLOAD_LEN];
 };
@@ -48,7 +62,10 @@ extern uint32_t __bss_end__;
 extern uint32_t _estack;
 
 void Reset_Handler(void);
+void SysTick_Handler(void);
 int main(void);
+
+volatile uint32_t g_ticks;
 
 __attribute__((section(".isr_vector"), used))
 const void *vector_table[] = {
@@ -57,8 +74,14 @@ const void *vector_table[] = {
 	0,			/* NMI */
 	0,			/* HardFault */
 	0, 0, 0, 0,		/* reserved */
-	0, 0, 0, 0, 0, 0, 0, 0,	/* SVCall..IRQ0 area unused, we poll */
+	0, 0, 0, 0, 0, 0,	/* SVCall..IRQ0 area unused, we poll */
+	(void *)SysTick_Handler, /* exception 15: SysTick */
 };
+
+void SysTick_Handler(void)
+{
+	g_ticks++;
+}
 
 void Reset_Handler(void)
 {
@@ -85,10 +108,17 @@ int main(void)
 	SHMEM.pong_count = 0;
 	SHMEM.alive = 0;
 	SHMEM.last_seq = 0;
+	SHMEM.uptime_ticks = 0;
 	seen_seq = SHMEM.ping_seq;
+
+	/* SysTick: core-clock source, interrupt on wrap of 2^24 */
+	SYST_RVR = SYSTICK_MAX;
+	SYST_CVR = 0;
+	SYST_CSR = 7;	/* ENABLE | TICKINT | CLKSOURCE(core) */
 
 	while (1) {
 		SHMEM.alive++;
+		SHMEM.uptime_ticks = g_ticks;
 
 		if (SHMEM.ping_seq != seen_seq) {
 			seen_seq = SHMEM.ping_seq;

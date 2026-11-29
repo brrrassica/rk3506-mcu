@@ -35,8 +35,13 @@ Window layout (offsets):
 0x0C  u32 pong count      (M0 increments after echoing)
 0x10  u32 alive counter   (M0 main-loop)
 0x14  u32 last ping seq seen
+0x18  u32 uptime_ticks (SysTick wraps; 1 tick = 2^24 core clocks)
 0x40  64B request payload -> echoed to 0x80
 ```
+
+The core clock is not assumed: `m0shmem-ctl tickrate [secs]` measures
+`uptime_ticks` over a known interval and reports the M0 frequency
+(~11.92 wraps/s at 200 MHz).
 
 Smoke test on the target:
 ```
