@@ -1,0 +1,317 @@
+/* Bare-metal RK3506 Cortex-M0: m0rt - combined firmware.
+ *
+ * Merges shmem_ping + uart_echo + spi_xfer into one image: all three
+ * services use disjoint shared-window regions and peripherals, and all
+ * are polling-based, so a single cooperative main loop runs them:
+ *
+ *   - header block: alive/uptime (SysTick) + ping/pong protocol
+ *   - UART4 echo   (config block at 0x100, re-init on magic commit)
+ *   - SPI1 master  (config block at 0x140, transfer on magic commit)
+ *
+ * Layout contract: ../shmem_layout.h, enforced by _Static_assert below.
+ * Linux side: package/utils/m0shmem-ctl (rk-3506-openwrt-7.1).
+ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include "../shmem_layout.h"
+
+#define UART4_BASE	0xFF0E0000u
+#define SPI1_BASE	0xFF130000u
+#define RMIO_GRF_PMU	0xFF910000u	/* crossbar regs: 0x80 + 4*pad (bank0) */
+
+/* DW APB UART (reg-shift = 2) */
+#define UART_RBR	0x00
+#define UART_THR	0x00
+#define UART_DLL	0x00
+#define UART_DLH	0x04
+#define UART_LCR	0x0C
+#define UART_LSR	0x14
+#define LSR_DR		0x01
+#define LSR_THRE	0x20
+
+/* DW SSI */
+#define SPI_CTRLR0	0x00
+#define SPI_SSIENR	0x08
+#define SPI_SER		0x10
+#define SPI_BAUDR	0x14
+#define SPI_SR		0x28
+#define SPI_IMR		0x2C
+#define SPI_DR		0x60
+#define SR_TFNF		0x02u
+#define SR_RFNE		0x08u
+#define SR_BUSY		0x01u
+#define FIFO_DEPTH	32u
+#define SPI_TIMEOUT	1000000u
+
+#define RMIO_FUNC_UART4_TX 9
+#define RMIO_FUNC_UART4_RX 10
+#define RMIO_SPI1_CLK	72u
+#define RMIO_SPI1_MOSI	73u
+#define RMIO_SPI1_MISO	74u
+#define RMIO_SPI1_CSN0	75u
+#define RMIO_SPI1_CSN1	76u
+
+#define FW_VERSION	3u
+
+/* SysTick: 2^24 core clocks per wrap */
+#define SYST_CSR	(*(volatile uint32_t *)0xE000E010u)
+#define SYST_RVR	(*(volatile uint32_t *)0xE000E014u)
+#define SYST_CVR	(*(volatile uint32_t *)0xE000E018u)
+
+struct shmem {
+	/* header block */
+	volatile uint32_t magic;		/* OFF_MAGIC */
+	volatile uint32_t fw_version;		/* OFF_FW_VERSION */
+	volatile uint32_t ping_seq;		/* OFF_PING_SEQ */
+	volatile uint32_t pong_count;		/* OFF_PONG_COUNT */
+	volatile uint32_t alive;		/* OFF_ALIVE */
+	volatile uint32_t last_seq;		/* OFF_LAST_SEQ */
+	volatile uint32_t uptime_ticks;		/* OFF_UPTIME_TICKS */
+	volatile uint8_t  _pad0[0x40 - 0x1C];
+	volatile uint8_t  req[PAYLOAD_LEN];	/* OFF_REQ_PAYLOAD */
+	volatile uint8_t  echo[PAYLOAD_LEN];	/* OFF_ECHO_PAYLOAD */
+	/* uart block */
+	volatile uint8_t  _pad1[0x100 - 0xC0];
+	volatile uint32_t uart_magic;		/* OFF_UART_MAGIC */
+	volatile uint32_t uart_sclk;		/* OFF_UART_SCLK_HZ */
+	volatile uint32_t uart_baud;		/* OFF_UART_BAUD */
+	volatile uint32_t uart_rmio_tx;		/* OFF_UART_RMIOTX */
+	volatile uint32_t uart_rmio_rx;		/* OFF_UART_RMIORX */
+	volatile uint32_t uart_echo_count;	/* OFF_UART_ECHO_COUNT */
+	/* spi block */
+	volatile uint8_t  _pad2[0x140 - 0x118];
+	volatile uint32_t spi_magic;		/* OFF_SPI_MAGIC */
+	volatile uint32_t spi_cs;		/* OFF_SPI_CS */
+	volatile uint32_t spi_bauddiv;		/* OFF_SPI_BAUDDIV */
+	volatile uint32_t spi_mode;		/* OFF_SPI_MODE */
+	volatile uint32_t spi_len;		/* OFF_SPI_LEN */
+	volatile uint32_t spi_status;		/* OFF_SPI_STATUS */
+	volatile uint32_t spi_xfer_count;	/* OFF_SPI_XFER_COUNT */
+	volatile uint32_t _pad3;		/* 0x15C */
+	volatile uint32_t spi_rmio_clk;		/* OFF_SPI_RMIO_CLK */
+	volatile uint32_t spi_rmio_mosi;	/* OFF_SPI_RMIO_MOSI */
+	volatile uint32_t spi_rmio_miso;	/* OFF_SPI_RMIO_MISO */
+	volatile uint32_t spi_rmio_csn;		/* OFF_SPI_RMIO_CSN */
+	volatile uint8_t  _pad4[0x180 - 0x170];
+	volatile uint8_t  spi_tx[XFER_MAX];	/* OFF_SPI_TX */
+	volatile uint8_t  spi_rx[XFER_MAX];	/* OFF_SPI_RX */
+};
+
+#define SHMEM	(*(struct shmem *)SHMEM_BASE)
+#define RMIO(pad) (*(volatile uint32_t *)(RMIO_GRF_PMU + 0x80 + 4u * (pad)))
+#define UART(off) (*(volatile uint32_t *)(UART4_BASE + ((off) << 2)))
+#define SPI(off)  (*(volatile uint32_t *)(SPI1_BASE + (off)))
+
+/* layout contract enforcement */
+_Static_assert(offsetof(struct shmem, magic) == OFF_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, fw_version) == OFF_FW_VERSION, "layout");
+_Static_assert(offsetof(struct shmem, ping_seq) == OFF_PING_SEQ, "layout");
+_Static_assert(offsetof(struct shmem, pong_count) == OFF_PONG_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, alive) == OFF_ALIVE, "layout");
+_Static_assert(offsetof(struct shmem, last_seq) == OFF_LAST_SEQ, "layout");
+_Static_assert(offsetof(struct shmem, uptime_ticks) == OFF_UPTIME_TICKS, "layout");
+_Static_assert(offsetof(struct shmem, req) == OFF_REQ_PAYLOAD, "layout");
+_Static_assert(offsetof(struct shmem, echo) == OFF_ECHO_PAYLOAD, "layout");
+_Static_assert(offsetof(struct shmem, uart_magic) == OFF_UART_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, uart_sclk) == OFF_UART_SCLK_HZ, "layout");
+_Static_assert(offsetof(struct shmem, uart_baud) == OFF_UART_BAUD, "layout");
+_Static_assert(offsetof(struct shmem, uart_rmio_tx) == OFF_UART_RMIOTX, "layout");
+_Static_assert(offsetof(struct shmem, uart_rmio_rx) == OFF_UART_RMIORX, "layout");
+_Static_assert(offsetof(struct shmem, uart_echo_count) == OFF_UART_ECHO_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, spi_magic) == OFF_SPI_MAGIC, "layout");
+_Static_assert(offsetof(struct shmem, spi_cs) == OFF_SPI_CS, "layout");
+_Static_assert(offsetof(struct shmem, spi_bauddiv) == OFF_SPI_BAUDDIV, "layout");
+_Static_assert(offsetof(struct shmem, spi_mode) == OFF_SPI_MODE, "layout");
+_Static_assert(offsetof(struct shmem, spi_len) == OFF_SPI_LEN, "layout");
+_Static_assert(offsetof(struct shmem, spi_status) == OFF_SPI_STATUS, "layout");
+_Static_assert(offsetof(struct shmem, spi_xfer_count) == OFF_SPI_XFER_COUNT, "layout");
+_Static_assert(offsetof(struct shmem, spi_rmio_clk) == OFF_SPI_RMIO_CLK, "layout");
+_Static_assert(offsetof(struct shmem, spi_rmio_mosi) == OFF_SPI_RMIO_MOSI, "layout");
+_Static_assert(offsetof(struct shmem, spi_rmio_miso) == OFF_SPI_RMIO_MISO, "layout");
+_Static_assert(offsetof(struct shmem, spi_rmio_csn) == OFF_SPI_RMIO_CSN, "layout");
+_Static_assert(offsetof(struct shmem, spi_tx) == OFF_SPI_TX, "layout");
+_Static_assert(offsetof(struct shmem, spi_rx) == OFF_SPI_RX, "layout");
+
+extern uint32_t __bss_start__;
+extern uint32_t __bss_end__;
+extern uint32_t _estack;
+
+void Reset_Handler(void);
+void SysTick_Handler(void);
+int main(void);
+
+volatile uint32_t g_ticks;
+
+__attribute__((section(".isr_vector"), used))
+const void *vector_table[] = {
+	(void *)&_estack,
+	(void *)Reset_Handler,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	(void *)SysTick_Handler,	/* exception 15: SysTick */
+};
+
+void SysTick_Handler(void)
+{
+	g_ticks++;
+}
+
+void Reset_Handler(void)
+{
+	uint32_t *p = &__bss_start__;
+	while (p < &__bss_end__)
+		*p++ = 0;
+	main();
+	while (1)
+		;
+}
+
+static void rmio_route(uint32_t pad, uint32_t func)
+{
+	RMIO(pad) = 0x7F0000u | func;
+}
+
+/* ---- UART4 echo ---- */
+
+static void uart_init(void)
+{
+	uint32_t sclk = SHMEM.uart_sclk ? SHMEM.uart_sclk : 24000000u;
+	uint32_t baud = SHMEM.uart_baud ? SHMEM.uart_baud : 115200u;
+	uint32_t div = (sclk + 8u * baud) / (16u * baud);
+
+	if (SHMEM.uart_rmio_tx != 0xFFu)
+		rmio_route(SHMEM.uart_rmio_tx & 0xFFFFu, RMIO_FUNC_UART4_TX);
+	if (SHMEM.uart_rmio_rx != 0xFFu)
+		rmio_route(SHMEM.uart_rmio_rx & 0xFFFFu, RMIO_FUNC_UART4_RX);
+
+	(void)UART(UART_RBR);
+	UART(UART_LCR) = 0x83u;
+	UART(UART_DLL) = div & 0xFFu;
+	UART(UART_DLH) = (div >> 8) & 0xFFu;
+	UART(UART_LCR) = 0x03u;
+
+	UART(UART_THR) = 'U'; UART(UART_THR) = 'A';
+	UART(UART_THR) = 'R'; UART(UART_THR) = 'T';
+	UART(UART_THR) = '4'; UART(UART_THR) = '\r'; UART(UART_THR) = '\n';
+}
+
+static void uart_service(void)
+{
+	static uint32_t last_magic;
+
+	if (SHMEM.uart_magic != last_magic) {
+		last_magic = SHMEM.uart_magic;
+		uart_init();
+		SHMEM.uart_echo_count = 0;
+	}
+	while (UART(UART_LSR) & LSR_DR) {
+		uint8_t c = UART(UART_RBR);
+		while (!(UART(UART_LSR) & LSR_THRE))
+			;
+		UART(UART_THR) = c;
+		SHMEM.uart_echo_count++;
+	}
+}
+
+/* ---- SPI1 master ---- */
+
+static uint32_t spi_xfer(void)
+{
+	uint32_t len = SHMEM.spi_len;
+	uint32_t n, wait;
+
+	if (len == 0 || len > XFER_MAX)
+		return 1;
+
+	if (SHMEM.spi_rmio_clk  != 0xFFu) rmio_route(SHMEM.spi_rmio_clk,  RMIO_SPI1_CLK);
+	if (SHMEM.spi_rmio_mosi != 0xFFu) rmio_route(SHMEM.spi_rmio_mosi, RMIO_SPI1_MOSI);
+	if (SHMEM.spi_rmio_miso != 0xFFu) rmio_route(SHMEM.spi_rmio_miso, RMIO_SPI1_MISO);
+	if (SHMEM.spi_rmio_csn  != 0xFFu) rmio_route(SHMEM.spi_rmio_csn,
+			SHMEM.spi_cs ? RMIO_SPI1_CSN1 : RMIO_SPI1_CSN0);
+
+	SPI(SPI_SSIENR) = 0;
+	SPI(SPI_CTRLR0) = ((SHMEM.spi_mode & 1u) << 6)
+			| (((SHMEM.spi_mode >> 1) & 1u) << 7)
+			| (0x0u << 8);
+	SPI(SPI_IMR) = 0;
+	SPI(SPI_BAUDR) = SHMEM.spi_bauddiv >= 2u ? SHMEM.spi_bauddiv : 2u;
+	SPI(SPI_SER) = (1u << SHMEM.spi_cs) & 3u;
+	SPI(SPI_SSIENR) = 1;
+
+	for (n = 0; n < len; n++) {
+		wait = SPI_TIMEOUT;
+		while (!(SPI(SPI_SR) & SR_TFNF))
+			if (--wait == 0u)
+				goto timeout;
+		SPI(SPI_DR) = SHMEM.spi_tx[n];
+	}
+	wait = SPI_TIMEOUT;
+	while (SPI(SPI_SR) & SR_BUSY)
+		if (--wait == 0u)
+			goto timeout;
+	for (n = 0; n < len; n++) {
+		wait = SPI_TIMEOUT;
+		while (!(SPI(SPI_SR) & SR_RFNE))
+			if (--wait == 0u)
+				goto timeout;
+		SHMEM.spi_rx[n] = (uint8_t)SPI(SPI_DR);
+	}
+
+	SPI(SPI_SSIENR) = 0;
+	return 0;
+
+timeout:
+	SPI(SPI_SSIENR) = 0;
+	while (SPI(SPI_SR) & SR_RFNE)
+		(void)SPI(SPI_DR);
+	return 1;
+}
+
+static void spi_service(void)
+{
+	static uint32_t last_magic;
+
+	if (SHMEM.spi_magic != last_magic) {
+		last_magic = SHMEM.spi_magic;
+		SHMEM.spi_status = spi_xfer();
+		SHMEM.spi_xfer_count++;
+	}
+}
+
+/* ---- main ---- */
+
+int main(void)
+{
+	uint32_t seen_seq;
+
+	SHMEM.magic = SHMEM_MAGIC;
+	SHMEM.fw_version = FW_VERSION;
+	SHMEM.pong_count = 0;
+	SHMEM.alive = 0;
+	SHMEM.last_seq = 0;
+	SHMEM.uptime_ticks = 0;
+	SHMEM.spi_status = 0xFFu;
+	seen_seq = SHMEM.ping_seq;
+
+	SYST_RVR = 0x00FFFFFFu;
+	SYST_CVR = 0;
+	SYST_CSR = 7;	/* ENABLE | TICKINT | CLKSOURCE(core) */
+
+	while (1) {
+		SHMEM.alive++;
+		SHMEM.uptime_ticks = g_ticks;
+
+		/* ping/pong */
+		if (SHMEM.ping_seq != seen_seq) {
+			uint32_t i;
+			seen_seq = SHMEM.ping_seq;
+			SHMEM.last_seq = seen_seq;
+			for (i = 0; i < PAYLOAD_LEN; i++)
+				SHMEM.echo[i] = SHMEM.req[i];
+			SHMEM.pong_count++;
+		}
+
+		uart_service();
+		spi_service();
+	}
+}

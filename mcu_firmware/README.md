@@ -65,6 +65,25 @@ transfer and publishes status + xfer_count.  SPI1 clocks were added to
 the mcu@fff84000 clocks list so Linux keeps them ungated.  Run instead
 of shmem_ping the same way (copy spi_xfer.elf to rk3506-m0.elf).
 
+## m0rt (combined runtime — recommended)
+
+`m0rt/` merges shmem_ping + uart_echo + spi_xfer into **one** image:
+a single cooperative main loop runs the ping/pong protocol, the
+SysTick uptime, the UART4 echo and the SPI1 master simultaneously
+(all window regions are disjoint; every offset is _Static_assert-
+checked against shmem_layout.h).  fw_version 3.  Install once:
+
+```
+make -C mcu_firmware/m0rt
+cp mcu_firmware/m0rt/m0rt.elf /lib/firmware/rk3506-m0.elf
+echo start > /sys/class/remoteproc/remoteproc0/state
+```
+
+Then all m0shmem-ctl commands work against it (ping, tickrate,
+uart config via raw pokes at 0x100.., spi transfers) with no firmware
+swapping.  The single-image shmem_ping/uart_echo/spi_xfer builds
+remain as isolated reference implementations / debug aids.
+
 Smoke test on the target:
 ```
 insmod rk3506_rproc.ko         # loads /lib/firmware/rk3506-m0.elf
