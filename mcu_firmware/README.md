@@ -15,3 +15,36 @@ VIHAL pin initialization code for the UART:
   conuart.Init(4);
 ```
 
+## shmem_ping (source-built, no VIHAL)
+
+`shmem_ping/` is a dependency-free bare-metal firmware (plain
+`arm-none-eabi-gcc`, see the Makefile) that exercises the A7<->M0
+shared-memory channel of the OpenWrt HZ-RK3506SP_MiniEVM setup:
+
+- Vector table at the TCM base `0xFFF84000` (the rk3506-rproc driver
+  starts the core there), stack at the top of the 32 KiB TCM.
+- Polls the DDR carve-out at `0x1FF00000` (1 MiB, `no-map`,
+  `m0-shmem@1ff00000` in `HZ-RK3506SP_MiniEVM.dtsi`), which Linux
+  reaches as `/dev/m0shmem` (kmod-rk3506-m0-shmem + m0shmem-ctl).
+
+Window layout (offsets):
+```
+0x00  u32 magic 0x484D3053 ("HSM0")
+0x04  u32 fw_version
+0x08  u32 ping sequence   (Linux increments)
+0x0C  u32 pong count      (M0 increments after echoing)
+0x10  u32 alive counter   (M0 main-loop)
+0x14  u32 last ping seq seen
+0x40  64B request payload -> echoed to 0x80
+```
+
+Smoke test on the target:
+```
+insmod rk3506_rproc.ko         # loads /lib/firmware/rk3506-m0.elf
+insmod rk3506_m0_shmem.ko
+m0shmem-ctl dump 6             # magic + fw_version + counters live
+m0shmem-ctl poke 0x08 1        # ping
+m0shmem-ctl dump 6             # pong_count increments
+```
+
+
