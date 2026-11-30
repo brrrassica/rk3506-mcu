@@ -52,7 +52,7 @@
 #define RMIO_SPI1_CSN0	75u
 #define RMIO_SPI1_CSN1	76u
 
-#define FW_VERSION	6u
+#define FW_VERSION	7u
 
 /* SysTick: 2^24 core clocks per wrap */
 #define SYST_CSR	(*(volatile uint32_t *)0xE000E010u)
@@ -427,10 +427,17 @@ static void mbox_service(void)
 {
 	static uint32_t last_magic;
 	static uint32_t last_tx_seq;
+	static uint32_t last_base;
 
-	if (SHMEM.mbox_magic == last_magic || SHMEM.mbox_magic != MBOX_MAGIC)
+	if (SHMEM.mbox_magic != MBOX_MAGIC)
+		return;
+	/* re-init on first config OR a changed block base (the tool
+	 * commits base first, magic last; magic alone does not change,
+	 * so base is the re-config signal) */
+	if (SHMEM.mbox_magic == last_magic && SHMEM.mbox_base == last_base)
 		return;
 	last_magic = SHMEM.mbox_magic;
+	last_base = SHMEM.mbox_base;
 	SHMEM.mbox_rx_count = 0;
 	SHMEM.mbox_tx_count = 0;
 	last_tx_seq = SHMEM.mbox_tx_seq;
