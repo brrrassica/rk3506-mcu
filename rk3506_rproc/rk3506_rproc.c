@@ -349,8 +349,8 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 	if (mcu->num_clks < 0)
   {
     dev_err(&pdev->dev, "error getting all clocks from the device-tree");
-    rproc_free(rproc);
-		return -ENODEV;
+    ret = -ENODEV;
+    goto err_free_rproc;
   }
 
   //res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
@@ -358,17 +358,21 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
   mcu->tcm_phys = RK3506_MCU_TCM_ADDR;
   mcu->tcm_virt = ioremap(RK3506_MCU_TCM_ADDR, RK3506_MCU_TCM_SIZE);
-  if (IS_ERR(mcu->tcm_virt))
-  {
-    rproc_free(rproc);
-    return PTR_ERR(mcu->tcm_virt);
-  }
   mcu->shmem_virt = ioremap(RK3506_MCU_SHMEM_ADDR, RK3506_MCU_SHMEM_SIZE);
 
   // make the PMU accessible for this module
   mcu->regs_PMU = ioremap(RK3506_PMU_BASE, 4096);
   mcu->regs_CRU = ioremap(RK3506_CRU_BASE, 4096);
   mcu->regs_GRF = ioremap(RK3506_GRF_BASE, 4096);
+
+  // ioremap() returns NULL on failure, never an ERR_PTR
+  if (!mcu->tcm_virt || !mcu->shmem_virt ||
+      !mcu->regs_PMU || !mcu->regs_CRU || !mcu->regs_GRF)
+  {
+    dev_err(&pdev->dev, "error iomapping the MCU TCM/shared memory / registers");
+    ret = -ENOMEM;
+    goto err_unmap;
+  }
 
   mcu->pdev = pdev;
 
@@ -381,6 +385,7 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 	if (ret)
   {
     dev_err(&pdev->dev, "Error enabling all the specified clocks: %d", ret);
+    goto err_unmap;
   }
 
   // enable hclk_m0 + swclktck_m0
@@ -411,21 +416,24 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
   if (IS_ERR(mcu->rst_h_m0))
   {
     dev_err(&pdev->dev, "error getting reset: h_m0");
-    return PTR_ERR(mcu->rst_h_m0);
+    ret = PTR_ERR(mcu->rst_h_m0);
+    goto err_disable_clks;
   }
 
   mcu->rst_m0_jtag = devm_reset_control_get(&pdev->dev, "m0_jtag");
   if (IS_ERR(mcu->rst_m0_jtag))
   {
     dev_err(&pdev->dev, "error getting reset: m0_jtag");
-    return PTR_ERR(mcu->rst_m0_jtag);
+    ret = PTR_ERR(mcu->rst_m0_jtag);
+    goto err_disable_clks;
   }
 
   mcu->rst_hresetn_m0_ac = devm_reset_control_get(&pdev->dev, "hresetn_m0_ac");
   if (IS_ERR(mcu->rst_hresetn_m0_ac))
   {
     dev_err(&pdev->dev, "error getting reset: hresetn_m0_ac");
-    return PTR_ERR(mcu->rst_hresetn_m0_ac);
+    ret = PTR_ERR(mcu->rst_hresetn_m0_ac);
+    goto err_disable_clks;
   }
 
   reset_control_deassert(mcu->rst_m0_jtag);
@@ -436,8 +444,20 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
   ret = rproc_add(rproc);
   if (ret)
-    return ret;
+    goto err_disable_clks;
 
+  return ret;
+
+err_disable_clks:
+  clk_bulk_disable_unprepare(mcu->num_clks, mcu->clks);
+err_unmap:
+  if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
+  if (mcu->regs_CRU)    iounmap(mcu->regs_CRU);
+  if (mcu->regs_PMU)    iounmap(mcu->regs_PMU);
+  if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
+  if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
+err_free_rproc:
+  rproc_free(rproc);
   return ret;
 }
 
