@@ -275,7 +275,7 @@ static void * my_da_to_va(struct rproc * rproc, u64 da, size_t len, bool * is_io
   {
     va = mcu->tcm_virt + da;  // mapped base + offset
   }
-  else if ((da <= RK3506_MCU_SHMEM_ADDR) && (len <= RK3506_MCU_SHMEM_SIZE))
+  else if ((da >= RK3506_MCU_SHMEM_ADDR) && (da + len <= RK3506_MCU_SHMEM_ADDR + RK3506_MCU_SHMEM_SIZE))
   {
     va = mcu->shmem_virt + (da - RK3506_MCU_SHMEM_ADDR);  // mapped base + offset
   }
