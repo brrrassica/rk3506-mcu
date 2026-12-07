@@ -271,11 +271,12 @@ static void * my_da_to_va(struct rproc * rproc, u64 da, size_t len, bool * is_io
   rk3506_mcu_t *  mcu = rproc->priv;
   void __iomem * va;
 
-  if (da + len <= RK3506_MCU_TCM_SIZE)  // change TCM local addresses
+  if (len <= RK3506_MCU_TCM_SIZE && da <= RK3506_MCU_TCM_SIZE - len)  // change TCM local addresses
   {
     va = mcu->tcm_virt + da;  // mapped base + offset
   }
-  else if ((da >= RK3506_MCU_SHMEM_ADDR) && (da + len <= RK3506_MCU_SHMEM_ADDR + RK3506_MCU_SHMEM_SIZE))
+  else if ((da >= RK3506_MCU_SHMEM_ADDR) && (len <= RK3506_MCU_SHMEM_SIZE) &&
+           (da <= RK3506_MCU_SHMEM_ADDR + RK3506_MCU_SHMEM_SIZE - len))  // inside the shmem window
   {
     va = mcu->shmem_virt + (da - RK3506_MCU_SHMEM_ADDR);  // mapped base + offset
   }
@@ -358,20 +359,36 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
   mcu->tcm_phys = RK3506_MCU_TCM_ADDR;
   mcu->tcm_virt = ioremap(RK3506_MCU_TCM_ADDR, RK3506_MCU_TCM_SIZE);
+  if (!mcu->tcm_virt)  // ioremap() returns NULL on failure, not ERR_PTR
+  {
+    ret = -ENOMEM;
+    goto err_free_rproc;
+  }
   mcu->shmem_virt = ioremap(RK3506_MCU_SHMEM_ADDR, RK3506_MCU_SHMEM_SIZE);
+  if (!mcu->shmem_virt)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_tcm;
+  }
 
   // make the PMU accessible for this module
   mcu->regs_PMU = ioremap(RK3506_PMU_BASE, 4096);
-  mcu->regs_CRU = ioremap(RK3506_CRU_BASE, 4096);
-  mcu->regs_GRF = ioremap(RK3506_GRF_BASE, 4096);
-
-  // ioremap() returns NULL on failure, never an ERR_PTR
-  if (!mcu->tcm_virt || !mcu->shmem_virt ||
-      !mcu->regs_PMU || !mcu->regs_CRU || !mcu->regs_GRF)
+  if (!mcu->regs_PMU)
   {
-    dev_err(&pdev->dev, "error iomapping the MCU TCM/shared memory / registers");
     ret = -ENOMEM;
-    goto err_unmap;
+    goto err_unmap_shmem;
+  }
+  mcu->regs_CRU = ioremap(RK3506_CRU_BASE, 4096);
+  if (!mcu->regs_CRU)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_pmu;
+  }
+  mcu->regs_GRF = ioremap(RK3506_GRF_BASE, 4096);
+  if (!mcu->regs_GRF)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_cru;
   }
 
   mcu->pdev = pdev;
@@ -385,7 +402,7 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 	if (ret)
   {
     dev_err(&pdev->dev, "Error enabling all the specified clocks: %d", ret);
-    goto err_unmap;
+    goto err_unmap_regs;
   }
 
   // enable hclk_m0 + swclktck_m0
@@ -450,11 +467,15 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
 err_disable_clks:
   clk_bulk_disable_unprepare(mcu->num_clks, mcu->clks);
-err_unmap:
+err_unmap_regs:
   if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
+err_unmap_cru:
   if (mcu->regs_CRU)    iounmap(mcu->regs_CRU);
+err_unmap_pmu:
   if (mcu->regs_PMU)    iounmap(mcu->regs_PMU);
+err_unmap_shmem:
   if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
+err_unmap_tcm:
   if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
 err_free_rproc:
   rproc_free(rproc);
@@ -485,10 +506,10 @@ static int rk3506_rproc_remove(struct platform_device * pdev)
 
   rk3506_rproc_shutdown(pdev);
 
-  // rproc_del() invokes .stop via the remoteproc core teardown, which
-  // writes the PMU registers - unmap only after the rproc is gone.
+  // rproc_del() can invoke the .stop op (core rproc_shutdown on a running
+  // M0), so the register mappings must outlive it; unmap afterwards, then
+  // rproc_free() last as it frees the mcu struct these pointers live in
   rproc_del(rproc);
-  rproc_free(rproc);
 
   if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
   if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
@@ -496,6 +517,8 @@ static int rk3506_rproc_remove(struct platform_device * pdev)
   if (mcu->regs_PMU)    iounmap(mcu->regs_PMU);
   if (mcu->regs_CRU)    iounmap(mcu->regs_CRU);
   if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
+
+  rproc_free(rproc);
   return 0;
 }
 
