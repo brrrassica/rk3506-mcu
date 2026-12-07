@@ -271,11 +271,12 @@ static void * my_da_to_va(struct rproc * rproc, u64 da, size_t len, bool * is_io
   rk3506_mcu_t *  mcu = rproc->priv;
   void __iomem * va;
 
-  if (da + len <= RK3506_MCU_TCM_SIZE)  // change TCM local addresses
+  if (len <= RK3506_MCU_TCM_SIZE && da <= RK3506_MCU_TCM_SIZE - len)  // change TCM local addresses
   {
     va = mcu->tcm_virt + da;  // mapped base + offset
   }
-  else if ((da <= RK3506_MCU_SHMEM_ADDR) && (len <= RK3506_MCU_SHMEM_SIZE))
+  else if ((da >= RK3506_MCU_SHMEM_ADDR) && (len <= RK3506_MCU_SHMEM_SIZE) &&
+           (da <= RK3506_MCU_SHMEM_ADDR + RK3506_MCU_SHMEM_SIZE - len))  // inside the shmem window
   {
     va = mcu->shmem_virt + (da - RK3506_MCU_SHMEM_ADDR);  // mapped base + offset
   }
@@ -358,17 +359,37 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
   mcu->tcm_phys = RK3506_MCU_TCM_ADDR;
   mcu->tcm_virt = ioremap(RK3506_MCU_TCM_ADDR, RK3506_MCU_TCM_SIZE);
-  if (IS_ERR(mcu->tcm_virt))
+  if (!mcu->tcm_virt)  // ioremap() returns NULL on failure, not ERR_PTR
   {
-    rproc_free(rproc);
-    return PTR_ERR(mcu->tcm_virt);
+    ret = -ENOMEM;
+    goto err_free_rproc;
   }
   mcu->shmem_virt = ioremap(RK3506_MCU_SHMEM_ADDR, RK3506_MCU_SHMEM_SIZE);
+  if (!mcu->shmem_virt)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_tcm;
+  }
 
   // make the PMU accessible for this module
   mcu->regs_PMU = ioremap(RK3506_PMU_BASE, 4096);
+  if (!mcu->regs_PMU)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_shmem;
+  }
   mcu->regs_CRU = ioremap(RK3506_CRU_BASE, 4096);
+  if (!mcu->regs_CRU)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_pmu;
+  }
   mcu->regs_GRF = ioremap(RK3506_GRF_BASE, 4096);
+  if (!mcu->regs_GRF)
+  {
+    ret = -ENOMEM;
+    goto err_unmap_cru;
+  }
 
   mcu->pdev = pdev;
 
@@ -381,6 +402,7 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 	if (ret)
   {
     dev_err(&pdev->dev, "Error enabling all the specified clocks: %d", ret);
+    goto err_unmap_regs;
   }
 
   // enable hclk_m0 + swclktck_m0
@@ -411,21 +433,24 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
   if (IS_ERR(mcu->rst_h_m0))
   {
     dev_err(&pdev->dev, "error getting reset: h_m0");
-    return PTR_ERR(mcu->rst_h_m0);
+    ret = PTR_ERR(mcu->rst_h_m0);
+    goto err_disable_clks;
   }
 
   mcu->rst_m0_jtag = devm_reset_control_get(&pdev->dev, "m0_jtag");
   if (IS_ERR(mcu->rst_m0_jtag))
   {
     dev_err(&pdev->dev, "error getting reset: m0_jtag");
-    return PTR_ERR(mcu->rst_m0_jtag);
+    ret = PTR_ERR(mcu->rst_m0_jtag);
+    goto err_disable_clks;
   }
 
   mcu->rst_hresetn_m0_ac = devm_reset_control_get(&pdev->dev, "hresetn_m0_ac");
   if (IS_ERR(mcu->rst_hresetn_m0_ac))
   {
     dev_err(&pdev->dev, "error getting reset: hresetn_m0_ac");
-    return PTR_ERR(mcu->rst_hresetn_m0_ac);
+    ret = PTR_ERR(mcu->rst_hresetn_m0_ac);
+    goto err_disable_clks;
   }
 
   reset_control_deassert(mcu->rst_m0_jtag);
@@ -436,8 +461,24 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
   ret = rproc_add(rproc);
   if (ret)
-    return ret;
+    goto err_disable_clks;
 
+  return ret;
+
+err_disable_clks:
+  clk_bulk_disable_unprepare(mcu->num_clks, mcu->clks);
+err_unmap_regs:
+  if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
+err_unmap_cru:
+  if (mcu->regs_CRU)    iounmap(mcu->regs_CRU);
+err_unmap_pmu:
+  if (mcu->regs_PMU)    iounmap(mcu->regs_PMU);
+err_unmap_shmem:
+  if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
+err_unmap_tcm:
+  if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
+err_free_rproc:
+  rproc_free(rproc);
   return ret;
 }
 
@@ -465,6 +506,11 @@ static int rk3506_rproc_remove(struct platform_device * pdev)
 
   rk3506_rproc_shutdown(pdev);
 
+  // rproc_del() can invoke the .stop op (core rproc_shutdown on a running
+  // M0), so the register mappings must outlive it; unmap afterwards, then
+  // rproc_free() last as it frees the mcu struct these pointers live in
+  rproc_del(rproc);
+
   if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
   if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
 
@@ -472,7 +518,6 @@ static int rk3506_rproc_remove(struct platform_device * pdev)
   if (mcu->regs_CRU)    iounmap(mcu->regs_CRU);
   if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
 
-  rproc_del(rproc);
   rproc_free(rproc);
   return 0;
 }
