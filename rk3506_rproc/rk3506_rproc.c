@@ -485,15 +485,17 @@ static int rk3506_rproc_remove(struct platform_device * pdev)
 
   rk3506_rproc_shutdown(pdev);
 
+  // rproc_del() invokes .stop via the remoteproc core teardown, which
+  // writes the PMU registers - unmap only after the rproc is gone.
+  rproc_del(rproc);
+  rproc_free(rproc);
+
   if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
   if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
 
   if (mcu->regs_PMU)    iounmap(mcu->regs_PMU);
   if (mcu->regs_CRU)    iounmap(mcu->regs_CRU);
   if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
-
-  rproc_del(rproc);
-  rproc_free(rproc);
   return 0;
 }
 
