@@ -90,7 +90,7 @@ struct resource_table *rproc_elf_find_loaded_rsc_table(struct rproc * rproc, con
   #define RK3506_MCU_TCM_SIZE                     0x4000
 #endif
 
-#define RK3506_MCU_SHMEM_ADDR               0x03C00000
+#define RK3506_MCU_SHMEM_ADDR               0x1FF00000
 #define RK3506_MCU_SHMEM_SIZE                 0x100000
 
 // the register definitions of the beginning of the PMU
@@ -130,7 +130,7 @@ typedef struct
   uint8_t *                 regs_CRU;  // FF9A0
   uint8_t *                 regs_GRF;  // FF288
 
-  uint8_t *                 shmem_virt;  // 0x03C00000
+  uint8_t *                 shmem_virt;  // 0x1FF00000
 
   struct platform_device *  pdev;
 //

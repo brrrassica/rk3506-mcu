@@ -64,9 +64,12 @@
 /**********Amp**********/
 
 &reserved_memory {
-	/* remote amp core address */
-	amp_shmem_reserved: amp-shmem@3b00000 {
-		reg = <0x03b00000 0x100000>;
+	/* M0 <-> A7 shared window: must match SHMEM_BASE in
+	 * mcu_firmware/shmem_layout.h (0x1FF00000, 1 MiB).  Requires the
+	 * full DDR range (Core3506, mem >= 512M); adjust together with
+	 * rk3506_rproc.c on boards with less memory. */
+	amp_shmem_reserved: amp-shmem@1ff00000 {
+		reg = <0x1ff00000 0x100000>;
     no-map;
 	};
 
