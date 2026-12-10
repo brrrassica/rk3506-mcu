@@ -274,11 +274,13 @@ static void * my_da_to_va(struct rproc * rproc, u64 da, size_t len, bool * is_io
   if (len <= RK3506_MCU_TCM_SIZE && da <= RK3506_MCU_TCM_SIZE - len)  // change TCM local addresses
   {
     va = mcu->tcm_virt + da;  // mapped base + offset
+    if (is_iomem)  *is_iomem = true;  // TCM is ioremapped (MMIO) memory
   }
   else if ((da >= RK3506_MCU_SHMEM_ADDR) && (len <= RK3506_MCU_SHMEM_SIZE) &&
            (da <= RK3506_MCU_SHMEM_ADDR + RK3506_MCU_SHMEM_SIZE - len))  // inside the shmem window
   {
     va = mcu->shmem_virt + (da - RK3506_MCU_SHMEM_ADDR);  // mapped base + offset
+    if (is_iomem)  *is_iomem = true;  // shmem is ioremapped (MMIO) memory
   }
   else
   {
@@ -461,10 +463,16 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 
   ret = rproc_add(rproc);
   if (ret)
-    goto err_disable_clks;
+    goto err_assert_resets;
 
   return ret;
 
+err_assert_resets:
+  // re-assert the resets deasserted above so a failed probe leaves the M0
+  // held in reset with its clocks off, matching the pre-probe state
+  reset_control_assert(mcu->rst_hresetn_m0_ac);
+  reset_control_assert(mcu->rst_h_m0);
+  reset_control_assert(mcu->rst_m0_jtag);
 err_disable_clks:
   clk_bulk_disable_unprepare(mcu->num_clks, mcu->clks);
 err_unmap_regs:
@@ -510,6 +518,13 @@ static int rk3506_rproc_remove(struct platform_device * pdev)
   // M0), so the register mappings must outlive it; unmap afterwards, then
   // rproc_free() last as it frees the mcu struct these pointers live in
   rproc_del(rproc);
+
+  // .stop can no longer run from here: re-assert the resets probe
+  // deasserted and release the clocks probe enabled
+  reset_control_assert(mcu->rst_hresetn_m0_ac);
+  reset_control_assert(mcu->rst_h_m0);
+  reset_control_assert(mcu->rst_m0_jtag);
+  clk_bulk_disable_unprepare(mcu->num_clks, mcu->clks);
 
   if (mcu->tcm_virt)    iounmap(mcu->tcm_virt);
   if (mcu->shmem_virt)  iounmap(mcu->shmem_virt);
