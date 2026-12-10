@@ -103,7 +103,7 @@ void Reset_Handler(void)
 		;
 }
 
-static void memcpy32(uint8_t *dst, const volatile uint8_t *src, unsigned n)
+static void memcpy32(volatile uint8_t *dst, const volatile uint8_t *src, unsigned n)
 {
 	while (n--)
 		*dst++ = *src++;
@@ -134,7 +134,7 @@ int main(void)
 			seen_seq = SHMEM.ping_seq;
 			SHMEM.last_seq = seen_seq;
 
-			memcpy32((uint8_t *)SHMEM.echo, SHMEM.req, PAYLOAD_LEN);
+			memcpy32(SHMEM.echo, SHMEM.req, PAYLOAD_LEN);
 
 			/* pong first, payload after: Linux reads pong_count
 			 * as the completion flag, then the echo buffer */
