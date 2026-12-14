@@ -82,7 +82,7 @@ struct resource_table *rproc_elf_find_loaded_rsc_table(struct rproc * rproc, con
 #define ROCKCHIP_SIP_CONFIG_MCU_SRAM_START_ADDR		0x03
 #define ROCKCHIP_SIP_CONFIG_MCU_EXSRAM_START_ADDR	0x04
 
-#if 0 // 32k CODE TCM
+#if 1 // 32k CODE TCM (matches the DT reg, firmware linker scripts and README)
   #define RK3506_MCU_TCM_ADDR                 0xFFF84000
   #define RK3506_MCU_TCM_SIZE                     0x8000
 #else // 16k CODE TCM
@@ -351,8 +351,9 @@ static int rk3506_rproc_probe(struct platform_device * pdev)
 	mcu->num_clks = devm_clk_bulk_get_all(&pdev->dev, &mcu->clks);
 	if (mcu->num_clks < 0)
   {
-    dev_err(&pdev->dev, "error getting all clocks from the device-tree");
-    ret = -ENODEV;
+    dev_err(&pdev->dev, "error getting all clocks from the device-tree: %d",
+            mcu->num_clks);
+    ret = mcu->num_clks;
     goto err_free_rproc;
   }
 
