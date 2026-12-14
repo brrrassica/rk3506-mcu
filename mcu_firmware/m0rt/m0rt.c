@@ -214,6 +214,15 @@ static void rmio_route(uint32_t pad, uint32_t func)
 
 /* ---- UART4 echo ---- */
 
+/* pace every write on THRE like uart_echo.c: without a FIFO the
+ * holding register is overwritten by back-to-back THR stores */
+static void uart_putc(uint8_t c)
+{
+	while (!(UART(UART_LSR) & LSR_THRE))
+		;
+	UART(UART_THR) = c;
+}
+
 static void uart_init(void)
 {
 	uint32_t sclk = SHMEM.uart_sclk ? SHMEM.uart_sclk : 24000000u;
@@ -240,9 +249,13 @@ static void uart_init(void)
 	UART(UART_DLH) = (div >> 8) & 0xFFu;
 	UART(UART_LCR) = 0x03u;
 
-	UART(UART_THR) = 'U'; UART(UART_THR) = 'A';
-	UART(UART_THR) = 'R'; UART(UART_THR) = 'T';
-	UART(UART_THR) = '4'; UART(UART_THR) = '\r'; UART(UART_THR) = '\n';
+	uart_putc('U');
+	uart_putc('A');
+	uart_putc('R');
+	uart_putc('T');
+	uart_putc('4');
+	uart_putc('\r');
+	uart_putc('\n');
 }
 
 static void uart_service(void)
@@ -256,9 +269,8 @@ static void uart_service(void)
 	}
 	while (UART(UART_LSR) & LSR_DR) {
 		uint8_t c = UART(UART_RBR);
-		while (!(UART(UART_LSR) & LSR_THRE))
-			;
-		UART(UART_THR) = c;
+
+		uart_putc(c);
 		SHMEM.uart_echo_count++;
 	}
 }
@@ -355,8 +367,28 @@ static void db_config(void)
 	}
 }
 
+/* PRIMASK save/disable/restore: the mailbox NVIC handler (IRQ 22) can
+ * preempt any main-loop path that touches shared window state, and
+ * the RX body below runs from both the handler and the poll path. */
+static inline uint32_t irq_lock(void)
+{
+	uint32_t primask;
+
+	__asm volatile("mrs %0, primask\n"
+		       "cpsid i"
+		       : "=r" (primask) : : "memory");
+	return primask;
+}
+
+static inline void irq_unlock(uint32_t primask)
+{
+	__asm volatile("msr primask, %0" : : "r" (primask) : "memory");
+}
+
 static void db_pulse(void)
 {
+	uint32_t primask;
+
 	if (SHMEM.db_magic != DB_MAGIC || SHMEM.db_gpio_base == 0u)
 		return;
 	{
@@ -371,7 +403,12 @@ static void db_pulse(void)
 			*dr |= bit;
 		}
 	}
+	/* plain non-atomic RMW on the M0: bump with IRQs off so a
+	 * handler preemption can't tear the count (also reached from
+	 * the ping/spi paths) */
+	primask = irq_lock();
 	SHMEM.db_ring_count++;
+	irq_unlock(primask);
 }
 
 /* ---- mailbox RX/TX ----
@@ -395,10 +432,14 @@ static void mbox_rx_process(void)
 {
 	volatile uint32_t *rx_status = (volatile uint32_t *)
 		(SHMEM.mbox_base + MBOX_RX_STATUS);
+	uint32_t primask;
 
-	if (!(*rx_status & MBOX_ST_RX_DONE))
-		return;
-	{
+	/* atomic claim: test-read-ack (plus the shared counter updates,
+	 * which are plain non-atomic RMW on the M0) must not interleave
+	 * with the other path, or one message is published twice or a
+	 * torn count lands in the window */
+	primask = irq_lock();
+	if (*rx_status & MBOX_ST_RX_DONE) {
 		uint32_t cmd = *(volatile uint32_t *)
 			(SHMEM.mbox_base + MBOX_RX_CMD);
 		uint32_t data = *(volatile uint32_t *)
@@ -412,11 +453,13 @@ static void mbox_rx_process(void)
 		SHMEM.mbox_rx_count++;
 		db_pulse();
 	}
+	irq_unlock(primask);
 }
 
 /* NVIC handler for IRQ 22 (MAILBOX_8MUX1): same work as the poll
- * fallback below.  The poll path stays enabled — cheap and harmless
- * when the IRQ already handled it. */
+ * fallback below.  The poll path stays enabled — the RX claim in
+ * mbox_rx_process() is atomic, so the message is handled exactly
+ * once either way. */
 void Mailbox0_Handler(void)
 {
 	if (SHMEM.mbox_magic == MBOX_MAGIC && SHMEM.mbox_base != 0u)
@@ -434,24 +477,30 @@ static void mbox_service(void)
 	/* re-init on first config OR a changed block base (the tool
 	 * commits base first, magic last; magic alone does not change,
 	 * so base is the re-config signal) */
-	if (SHMEM.mbox_magic == last_magic && SHMEM.mbox_base == last_base)
-		return;
-	last_magic = SHMEM.mbox_magic;
-	last_base = SHMEM.mbox_base;
-	SHMEM.mbox_rx_count = 0;
-	SHMEM.mbox_tx_count = 0;
-	last_tx_seq = SHMEM.mbox_tx_seq;
+	/* re-config detection only: on first config (or a changed block
+	 * base) reset counters, resync the TX sequence tracker and
+	 * enable the combined mailbox IRQ */
+	if (SHMEM.mbox_magic != last_magic || SHMEM.mbox_base != last_base) {
+		last_magic = SHMEM.mbox_magic;
+		last_base = SHMEM.mbox_base;
+		SHMEM.mbox_rx_count = 0;
+		SHMEM.mbox_tx_count = 0;
+		last_tx_seq = SHMEM.mbox_tx_seq;
+		if (SHMEM.mbox_base == 0u)
+			return;
+		/* interrupt-driven RX: enable the combined mailbox IRQ;
+		 * the handler processes messages as they arrive */
+		NVIC_ISER0 = 1u << MBOX_M0_IRQ;
+	}
 	if (SHMEM.mbox_base == 0u)
 		return;
 
-	/* interrupt-driven RX: enable the combined mailbox IRQ; the
-	 * handler processes messages as they arrive */
-	NVIC_ISER0 = 1u << MBOX_M0_IRQ;
-
-	for (;;) {
+	/* per-call servicing runs on every main-loop pass */
+	{
 		volatile uint32_t *tx_status = (volatile uint32_t *)
 			(SHMEM.mbox_base + MBOX_TX_STATUS);
 
+		/* TX: mirror the A7 send request into the B2A half */
 		if (SHMEM.mbox_tx_seq != last_tx_seq) {
 			uint32_t cmd = SHMEM.mbox_tx_cmd;
 			uint32_t data = SHMEM.mbox_tx_data;
@@ -469,10 +518,9 @@ static void mbox_service(void)
 			 * should re-bump tx_seq to retry */
 		}
 
-		if (SHMEM.mbox_magic != MBOX_MAGIC)
-			return;
+		/* RX poll fallback: the RX claim in mbox_rx_process()
+		 * is atomic, so no double publish with the handler */
 		mbox_rx_process();
-		return;
 	}
 }
 
