@@ -4,7 +4,7 @@ CFLAGS ?= -mcpu=cortex-m0 -mthumb -Os -g -Wall -Wextra -ffreestanding \
 LDFLAGS := -T linker.ld -nostdlib -lgcc -Wl,--gc-sections \
            -Wl,-Map=uart_echo.map
 
-uart_echo.elf: uart_echo.c linker.ld
+uart_echo.elf: uart_echo.c linker.ld ../shmem_layout.h
 	$(CROSS)gcc $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 clean:

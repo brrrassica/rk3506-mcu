@@ -203,8 +203,8 @@ static int rk3506_rproc_start(struct rproc * rproc)
                 0, 0, 0, 0, &res);
   if (res.a0)
   {
-    dev_err(&rproc->dev, "SMCCC CODE START call error: %i", (int)res.a0);
-    return -1;
+    dev_err(&rproc->dev, "SMCCC CODE START call error: %lu", res.a0);
+    return -EIO;
   }
 
 #if 0
@@ -475,6 +475,9 @@ err_assert_resets:
   reset_control_assert(mcu->rst_h_m0);
   reset_control_assert(mcu->rst_m0_jtag);
 err_disable_clks:
+  // undo the CRU_GATE_CON5 write done after clk_bulk_prepare_enable()
+  // (mask 0x0c00, value 0x0c00: re-gate hclk_m0 + swclktck_m0)
+  writel(0x0c000c00, mcu->regs_CRU + 0x814); // offset 0x815 = CRU_GATE_CON5
   clk_bulk_disable_unprepare(mcu->num_clks, mcu->clks);
 err_unmap_regs:
   if (mcu->regs_GRF)    iounmap(mcu->regs_GRF);
@@ -494,12 +497,13 @@ err_free_rproc:
 static void rk3506_rproc_shutdown(struct platform_device * pdev)
 {
   struct rproc *   rproc = platform_get_drvdata(pdev);
-  //rk3506_mcu_t *   mcu = rproc->priv;
+  rk3506_mcu_t *   mcu = rproc->priv;
 
   rk3506_rproc_stop(rproc);
 
   // disable hclk_m0 + swclktck_m0
-  //writel(0x0c0000c0, mcu->regs_CRU + 0x814); // offset 0x815 = CRU_GATE_CON5
+  // (mask 0x0c00, value 0x0c00: re-gate the bits the probe path ungated)
+  writel(0x0c000c00, mcu->regs_CRU + 0x814); // offset 0x815 = CRU_GATE_CON5
 
   //reset_control_assert(mcu->rst_m0_jtag);
   //reset_control_assert(mcu->rst_h_m0);
