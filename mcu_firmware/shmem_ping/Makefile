@@ -4,7 +4,7 @@ CFLAGS ?= -mcpu=cortex-m0 -mthumb -Os -g -Wall -Wextra -ffreestanding \
 LDFLAGS := -T linker.ld -nostdlib -Wl,--gc-sections \
            -Wl,-Map=shmem_ping.map
 
-shmem_ping.elf: shmem_ping.c linker.ld
+shmem_ping.elf: shmem_ping.c linker.ld ../shmem_layout.h
 	$(CROSS)gcc $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 clean:
