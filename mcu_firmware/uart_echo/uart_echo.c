@@ -106,7 +106,12 @@ static void uart_init(void)
 {
 	uint32_t sclk = SHMEM.sclk_hz ? SHMEM.sclk_hz : 24000000u;
 	uint32_t baud = SHMEM.baud ? SHMEM.baud : 115200u;
-	uint32_t div = (sclk + 8u * baud) / (16u * baud); /* round to nearest */
+	uint32_t div;
+
+	/* 16u * baud must not wrap: a zero divisor faults the divide below */
+	if (baud > UINT32_MAX / 16u)
+		baud = 115200u;
+	div = (sclk + 8u * baud) / (16u * baud); /* round to nearest */
 
 	/* optional RMIO crossbar routing: route the UART4 function onto the
 	 * requested rm_io pads (GRF write convention: [31:16] write-enable,

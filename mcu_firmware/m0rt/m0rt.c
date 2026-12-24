@@ -177,6 +177,8 @@ static void db_config(void);
 static void db_pulse(void);
 static void mbox_rx_process(void);
 static void mbox_service(void);
+static inline uint32_t irq_lock(void);
+static inline void irq_unlock(uint32_t primask);
 
 volatile uint32_t g_ticks;
 
@@ -227,6 +229,11 @@ static void uart_init(void)
 {
 	uint32_t sclk = SHMEM.uart_sclk ? SHMEM.uart_sclk : 24000000u;
 	uint32_t baud = SHMEM.uart_baud ? SHMEM.uart_baud : 115200u;
+
+	/* 16u * baud must not wrap: a zero period would hang the
+	 * subtraction loop below (and the main loop with it) */
+	if (baud > UINT32_MAX / 16u)
+		baud = 115200u;
 
 	/* divisor = round(sclk / (16*baud)), no division (keeps the image
 	 * free of libgcc, which is built for ARMv7 and unsafe on the M0) */
@@ -280,7 +287,8 @@ static void uart_service(void)
 static uint32_t spi_xfer(void)
 {
 	uint32_t len = SHMEM.spi_len;
-	uint32_t n, wait;
+	uint32_t cs = SHMEM.spi_cs & 1u;	/* 0..1: 2 CSNs only */
+	uint32_t n, wait, rx = 0;
 
 	if (len == 0 || len > XFER_MAX)
 		return 1;
@@ -289,7 +297,7 @@ static uint32_t spi_xfer(void)
 	if (SHMEM.spi_rmio_mosi != 0xFFu) rmio_route(SHMEM.spi_rmio_mosi, RMIO_SPI1_MOSI);
 	if (SHMEM.spi_rmio_miso != 0xFFu) rmio_route(SHMEM.spi_rmio_miso, RMIO_SPI1_MISO);
 	if (SHMEM.spi_rmio_csn  != 0xFFu) rmio_route(SHMEM.spi_rmio_csn,
-			SHMEM.spi_cs ? RMIO_SPI1_CSN1 : RMIO_SPI1_CSN0);
+			cs ? RMIO_SPI1_CSN1 : RMIO_SPI1_CSN0);
 
 	SPI(SPI_SSIENR) = 0;
 	SPI(SPI_CTRLR0) = ((SHMEM.spi_mode & 1u) << 6)
@@ -297,7 +305,7 @@ static uint32_t spi_xfer(void)
 			| (0x0u << 8);
 	SPI(SPI_IMR) = 0;
 	SPI(SPI_BAUDR) = SHMEM.spi_bauddiv >= 2u ? SHMEM.spi_bauddiv : 2u;
-	SPI(SPI_SER) = (1u << SHMEM.spi_cs) & 3u;
+	SPI(SPI_SER) = 1u << cs;
 	SPI(SPI_SSIENR) = 1;
 
 	for (n = 0; n < len; n++) {
@@ -306,17 +314,28 @@ static uint32_t spi_xfer(void)
 			if (--wait == 0u)
 				goto timeout;
 		SPI(SPI_DR) = SHMEM.spi_tx[n];
+		/* TMOD = TX&RX: every pushed frame lands one RX frame and
+		 * the RX FIFO is only FIFO_DEPTH deep, so drain as we fill
+		 * or transfers longer than FIFO_DEPTH overflow it */
+		while (SPI(SPI_SR) & SR_RFNE) {
+			if (rx < len)
+				SHMEM.spi_rx[rx] = (uint8_t)SPI(SPI_DR);
+			else
+				(void)SPI(SPI_DR);
+			rx++;
+		}
 	}
 	wait = SPI_TIMEOUT;
 	while (SPI(SPI_SR) & SR_BUSY)
 		if (--wait == 0u)
 			goto timeout;
-	for (n = 0; n < len; n++) {
+	/* frames still in flight after the last TX push */
+	while (rx < len) {
 		wait = SPI_TIMEOUT;
 		while (!(SPI(SPI_SR) & SR_RFNE))
 			if (--wait == 0u)
 				goto timeout;
-		SHMEM.spi_rx[n] = (uint8_t)SPI(SPI_DR);
+		SHMEM.spi_rx[rx++] = (uint8_t)SPI(SPI_DR);
 	}
 
 	SPI(SPI_SSIENR) = 0;
@@ -346,11 +365,16 @@ static void spi_service(void)
 static void db_config(void)
 {
 	static uint32_t last_magic;
+	uint32_t primask;
 
 	if (SHMEM.db_magic == last_magic || SHMEM.db_magic != DB_MAGIC)
 		return;
 	last_magic = SHMEM.db_magic;
+	/* reset with IRQs off: db_pulse() bumps db_ring_count under
+	 * irq_lock() and the mailbox NVIC handler can preempt here */
+	primask = irq_lock();
 	SHMEM.db_ring_count = 0;
+	irq_unlock(primask);
 	if (SHMEM.db_gpio_base == 0u)
 		return;
 	/* set direction to output, park at idle level */
@@ -481,10 +505,15 @@ static void mbox_service(void)
 	 * base) reset counters, resync the TX sequence tracker and
 	 * enable the combined mailbox IRQ */
 	if (SHMEM.mbox_magic != last_magic || SHMEM.mbox_base != last_base) {
+		/* reset with IRQs off: mbox_rx_process() bumps the RX
+		 * count under irq_lock() (handler or poll path) and the
+		 * mailbox NVIC handler can preempt here */
+		uint32_t primask = irq_lock();
 		last_magic = SHMEM.mbox_magic;
 		last_base = SHMEM.mbox_base;
 		SHMEM.mbox_rx_count = 0;
 		SHMEM.mbox_tx_count = 0;
+		irq_unlock(primask);
 		last_tx_seq = SHMEM.mbox_tx_seq;
 		if (SHMEM.mbox_base == 0u)
 			return;
