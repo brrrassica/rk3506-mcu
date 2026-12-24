@@ -143,7 +143,8 @@ static void rmio_route(uint32_t pad, uint32_t func)
 static uint32_t spi_xfer(void)
 {
 	uint32_t len = SHMEM.len;
-	uint32_t n, wait;
+	uint32_t cs = SHMEM.cs & 1u;		/* 0..1: 2 CSNs only */
+	uint32_t n, wait, rx = 0;
 
 	if (len == 0 || len > XFER_MAX)
 		return 1;
@@ -153,7 +154,7 @@ static uint32_t spi_xfer(void)
 	if (SHMEM.rmio_mosi != 0xFFu) rmio_route(SHMEM.rmio_mosi, RMIO_SPI1_MOSI);
 	if (SHMEM.rmio_miso != 0xFFu) rmio_route(SHMEM.rmio_miso, RMIO_SPI1_MISO);
 	if (SHMEM.rmio_csn  != 0xFFu) rmio_route(SHMEM.rmio_csn,
-			SHMEM.cs ? RMIO_SPI1_CSN1 : RMIO_SPI1_CSN0);
+			cs ? RMIO_SPI1_CSN1 : RMIO_SPI1_CSN0);
 
 	REG(SPI_SSIENR) = 0;			/* disable to program */
 
@@ -162,7 +163,7 @@ static uint32_t spi_xfer(void)
 			| (0x0u << 8);			/* TMOD = TX&RX */
 	REG(SPI_IMR)   = 0;			/* polling, no IRQs */
 	REG(SPI_BAUDR) = SHMEM.bauddiv >= 2u ? SHMEM.bauddiv : 2u;
-	REG(SPI_SER)   = (1u << SHMEM.cs) & 3u;
+	REG(SPI_SER)   = 1u << cs;
 	REG(SPI_SSIENR)= 1;
 
 	for (n = 0; n < len; n++) {
@@ -171,6 +172,16 @@ static uint32_t spi_xfer(void)
 			if (--wait == 0u)
 				goto timeout;
 		REG(SPI_DR) = SHMEM.tx[n];
+		/* TMOD = TX&RX: every pushed frame lands one RX frame and
+		 * the RX FIFO is only FIFO_DEPTH deep, so drain as we fill
+		 * or transfers longer than FIFO_DEPTH overflow it */
+		while (REG(SPI_SR) & SR_RFNE) {
+			if (rx < len)
+				SHMEM.rx[rx] = (uint8_t)REG(SPI_DR);
+			else
+				(void)REG(SPI_DR);
+			rx++;
+		}
 	}
 
 	/* wait until the last frame is fully shifted out */
@@ -179,12 +190,13 @@ static uint32_t spi_xfer(void)
 		if (--wait == 0u)
 			goto timeout;
 
-	for (n = 0; n < len; n++) {
+	/* frames still in flight after the last TX push */
+	while (rx < len) {
 		wait = TIMEOUT;
 		while (!(REG(SPI_SR) & SR_RFNE))
 			if (--wait == 0u)
 				goto timeout;
-		SHMEM.rx[n] = (uint8_t)REG(SPI_DR);
+		SHMEM.rx[rx++] = (uint8_t)REG(SPI_DR);
 	}
 
 	REG(SPI_SSIENR) = 0;
