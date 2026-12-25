@@ -43,6 +43,7 @@
 #define SR_BUSY		0x01u
 #define FIFO_DEPTH	32u
 #define SPI_TIMEOUT	1000000u
+#define UART_TIMEOUT	1000000u
 
 #define RMIO_FUNC_UART4_TX 9
 #define RMIO_FUNC_UART4_RX 10
@@ -211,17 +212,28 @@ void Reset_Handler(void)
 
 static void rmio_route(uint32_t pad, uint32_t func)
 {
+	/* pad indexes come from the shared window: reject anything
+	 * outside the bank0 rm_io range instead of turning it into a
+	 * wild 0x80 + 4*pad register address */
+	if (pad > 0x1Fu)
+		return;
 	RMIO(pad) = 0x7F0000u | func;
 }
 
 /* ---- UART4 echo ---- */
 
 /* pace every write on THRE like uart_echo.c: without a FIFO the
- * holding register is overwritten by back-to-back THR stores */
+ * holding register is overwritten by back-to-back THR stores.  Bound
+ * the wait like the SPI paths: if THRE never sets (gated clock,
+ * rerouted pads, bad divisor) skip the character instead of spinning
+ * forever, so the shared main loop keeps servicing ping/SPI/mailbox. */
 static void uart_putc(uint8_t c)
 {
+	uint32_t wait = UART_TIMEOUT;
+
 	while (!(UART(UART_LSR) & LSR_THRE))
-		;
+		if (--wait == 0u)
+			return;
 	UART(UART_THR) = c;
 }
 
