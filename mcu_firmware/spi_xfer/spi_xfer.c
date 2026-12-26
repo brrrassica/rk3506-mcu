@@ -137,6 +137,11 @@ void Reset_Handler(void)
 static void rmio_route(uint32_t pad, uint32_t func)
 {
 	/* GRF write convention: [31:16] write-enable bits, [15:0] data */
+	/* pad indexes come from the shared window: reject anything
+	 * outside the bank0 rm_io range instead of turning it into a
+	 * wild 0x80 + 4*pad register address */
+	if (pad > 0x1Fu)
+		return;
 	RMIO(pad) = 0x7F0000u | func;
 }
 

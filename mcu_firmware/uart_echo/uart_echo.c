@@ -118,11 +118,17 @@ static void uart_init(void)
 	 * [15:0] data — set func, then force iomux to the RMIO value) */
 	if (SHMEM.rmio_tx != 0xFFu) {
 		uint32_t pad = SHMEM.rmio_tx & 0xFFFFu;
-		RMIO(pad) = 0x7F0000u | RMIO_FUNC_UART4_TX;
+
+		/* reject pads outside the bank0 rm_io range: the pad
+		 * index scales the register address (0x80 + 4*pad) */
+		if (pad <= 0x1Fu)
+			RMIO(pad) = 0x7F0000u | RMIO_FUNC_UART4_TX;
 	}
 	if (SHMEM.rmio_rx != 0xFFu) {
 		uint32_t pad = SHMEM.rmio_rx & 0xFFFFu;
-		RMIO(pad) = 0x7F0000u | RMIO_FUNC_UART4_RX;
+
+		if (pad <= 0x1Fu)
+			RMIO(pad) = 0x7F0000u | RMIO_FUNC_UART4_RX;
 	}
 
 	(void)REG(UART_RBR);		/* clear RX */
