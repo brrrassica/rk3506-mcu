@@ -119,7 +119,7 @@ struct shmem {
 
 #define SHMEM	(*(struct shmem *)SHMEM_BASE)
 #define RMIO(pad) (*(volatile uint32_t *)(RMIO_GRF_PMU + 0x80 + 4u * (pad)))
-#define UART(off) (*(volatile uint32_t *)(UART4_BASE + ((off) << 2)))
+#define UART(off) (*(volatile uint32_t *)(UART4_BASE + (off)))
 #define SPI(off)  (*(volatile uint32_t *)(SPI1_BASE + (off)))
 
 /* layout contract enforcement */

@@ -50,7 +50,7 @@
 #define LSR_THRE	0x20
 
 #define FW_VERSION	1u
-#define REG(off)	(*(volatile uint32_t *)(UART4_BASE + ((off) << 2)))
+#define REG(off)	(*(volatile uint32_t *)(UART4_BASE + (off)))
 
 struct shmem {
 	volatile uint32_t magic;	/* 0x00: "HSM0" */
