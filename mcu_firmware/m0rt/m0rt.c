@@ -257,6 +257,11 @@ static void uart_init(void)
 		div++;
 	}
 
+	/* a zero divisor (baud near sclk/16) is invalid on the DW APB
+	 * UART: clamp so the port stays clocked */
+	if (div == 0u)
+		div = 1u;
+
 	if (SHMEM.uart_rmio_tx != 0xFFu)
 		rmio_route(SHMEM.uart_rmio_tx & 0xFFFFu, RMIO_FUNC_UART4_TX);
 	if (SHMEM.uart_rmio_rx != 0xFFu)
@@ -300,6 +305,7 @@ static uint32_t spi_xfer(void)
 {
 	uint32_t len = SHMEM.spi_len;
 	uint32_t cs = SHMEM.spi_cs & 1u;	/* 0..1: 2 CSNs only */
+	uint32_t bauddiv;
 	uint32_t n, wait, rx = 0;
 
 	if (len == 0 || len > XFER_MAX)
@@ -316,7 +322,8 @@ static uint32_t spi_xfer(void)
 			| (((SHMEM.spi_mode >> 1) & 1u) << 7)
 			| (0x0u << 8);
 	SPI(SPI_IMR) = 0;
-	SPI(SPI_BAUDR) = SHMEM.spi_bauddiv >= 2u ? SHMEM.spi_bauddiv : 2u;
+	bauddiv = SHMEM.spi_bauddiv & ~1u;	/* contract: even, >= 2 */
+	SPI(SPI_BAUDR) = bauddiv >= 2u ? bauddiv : 2u;
 	SPI(SPI_SER) = 1u << cs;
 	SPI(SPI_SSIENR) = 1;
 
@@ -542,21 +549,24 @@ static void mbox_service(void)
 			(SHMEM.mbox_base + MBOX_TX_STATUS);
 
 		/* TX: mirror the A7 send request into the B2A half */
-		if (SHMEM.mbox_tx_seq != last_tx_seq) {
-			uint32_t cmd = SHMEM.mbox_tx_cmd;
-			uint32_t data = SHMEM.mbox_tx_data;
+		{
+			uint32_t seq = SHMEM.mbox_tx_seq;
+			if (seq != last_tx_seq) {
+				uint32_t cmd = SHMEM.mbox_tx_cmd;
+				uint32_t data = SHMEM.mbox_tx_data;
 
-			last_tx_seq = SHMEM.mbox_tx_seq;
-			if (!(*tx_status & MBOX_ST_RX_DONE)) {
-				/* CMD then DAT: the DAT write triggers */
-				*(volatile uint32_t *)
-					(SHMEM.mbox_base + MBOX_TX_CMD) = cmd;
-				*(volatile uint32_t *)
-					(SHMEM.mbox_base + MBOX_TX_DAT) = data;
-				SHMEM.mbox_tx_count++;
+				last_tx_seq = seq;
+				if (!(*tx_status & MBOX_ST_RX_DONE)) {
+					/* CMD then DAT: the DAT write triggers */
+					*(volatile uint32_t *)
+						(SHMEM.mbox_base + MBOX_TX_CMD) = cmd;
+					*(volatile uint32_t *)
+						(SHMEM.mbox_base + MBOX_TX_DAT) = data;
+					SHMEM.mbox_tx_count++;
+				}
+				/* busy: A7 hasn't acked the previous send; it
+				 * should re-bump tx_seq to retry */
 			}
-			/* busy: A7 hasn't acked the previous send; it
-			 * should re-bump tx_seq to retry */
 		}
 
 		/* RX poll fallback: the RX claim in mbox_rx_process()
@@ -589,14 +599,17 @@ int main(void)
 		SHMEM.uptime_ticks = g_ticks;
 
 		/* ping/pong */
-		if (SHMEM.ping_seq != seen_seq) {
-			uint32_t i;
-			seen_seq = SHMEM.ping_seq;
-			SHMEM.last_seq = seen_seq;
-			for (i = 0; i < PAYLOAD_LEN; i++)
-				SHMEM.echo[i] = SHMEM.req[i];
-			SHMEM.pong_count++;
-			db_pulse();
+		{
+			uint32_t seq = SHMEM.ping_seq;
+			if (seq != seen_seq) {
+				uint32_t i;
+				seen_seq = seq;
+				SHMEM.last_seq = seq;
+				for (i = 0; i < PAYLOAD_LEN; i++)
+					SHMEM.echo[i] = SHMEM.req[i];
+				SHMEM.pong_count++;
+				db_pulse();
+			}
 		}
 
 		uart_service();

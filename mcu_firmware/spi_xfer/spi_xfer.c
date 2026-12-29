@@ -149,6 +149,7 @@ static uint32_t spi_xfer(void)
 {
 	uint32_t len = SHMEM.len;
 	uint32_t cs = SHMEM.cs & 1u;		/* 0..1: 2 CSNs only */
+	uint32_t bauddiv;
 	uint32_t n, wait, rx = 0;
 
 	if (len == 0 || len > XFER_MAX)
@@ -167,7 +168,8 @@ static uint32_t spi_xfer(void)
 			| (((SHMEM.mode >> 1) & 1u) << 7)	/* SCPOL */
 			| (0x0u << 8);			/* TMOD = TX&RX */
 	REG(SPI_IMR)   = 0;			/* polling, no IRQs */
-	REG(SPI_BAUDR) = SHMEM.bauddiv >= 2u ? SHMEM.bauddiv : 2u;
+	bauddiv = SHMEM.bauddiv & ~1u;		/* contract: even, >= 2 */
+	REG(SPI_BAUDR) = bauddiv >= 2u ? bauddiv : 2u;
 	REG(SPI_SER)   = 1u << cs;
 	REG(SPI_SSIENR)= 1;
 
