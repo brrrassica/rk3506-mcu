@@ -130,9 +130,10 @@ int main(void)
 		SHMEM.alive++;
 		SHMEM.uptime_ticks = g_ticks;
 
-		if (SHMEM.ping_seq != seen_seq) {
-			seen_seq = SHMEM.ping_seq;
-			SHMEM.last_seq = seen_seq;
+		uint32_t seq = SHMEM.ping_seq;
+		if (seq != seen_seq) {
+			seen_seq = seq;
+			SHMEM.last_seq = seq;
 
 			memcpy32(SHMEM.echo, SHMEM.req, PAYLOAD_LEN);
 

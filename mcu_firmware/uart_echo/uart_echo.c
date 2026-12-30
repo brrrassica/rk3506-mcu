@@ -113,6 +113,11 @@ static void uart_init(void)
 		baud = 115200u;
 	div = (sclk + 8u * baud) / (16u * baud); /* round to nearest */
 
+	/* a zero divisor (baud near sclk/16) is invalid on the DW APB
+	 * UART: clamp so the port stays clocked */
+	if (div == 0u)
+		div = 1u;
+
 	/* optional RMIO crossbar routing: route the UART4 function onto the
 	 * requested rm_io pads (GRF write convention: [31:16] write-enable,
 	 * [15:0] data — set func, then force iomux to the RMIO value) */
